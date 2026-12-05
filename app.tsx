@@ -7,7 +7,6 @@ import {
   ThreadTitle,
   UrlLink,
   definePluginApp,
-  experimental_THREAD_ACTION_GROUPS as THREAD_ACTION_GROUPS,
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
   experimental_ThreadActionsMenu as ThreadActionsMenu,
   experimental_ThreadStatusGlyph as ThreadStatusGlyph,
@@ -17,9 +16,7 @@ import {
   useBbNavigate,
   useSdk,
   useSidebarThreadRowStatus,
-  type PluginSidebarSection,
   type PluginSidebarThread,
-  type PluginThreadActionsInlineItem,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { githubPrStatus, rpcContract, type PullRequest } from "./contract";
@@ -171,9 +168,6 @@ interface FoldInfo {
 /** Indicator kinds with a bucket of their own in the status line; "unread" is what is left. */
 const BUCKETED = new Set(["waiting-for-input", "unread-error", "queued-failed", "runtime", "background-agent", "background-command", "workflow"]);
 
-/** Choice id for "No section" in the Move to section menu. */
-const NO_SECTION = "__none__";
-
 /** Only threads in a checkout with no branch can be in a folder of many repos. */
 const needsRepo = (thread: PluginSidebarThread) =>
   thread.environment?.path != null && thread.environment.branchName === null;
@@ -188,7 +182,6 @@ const prEnvironmentId = (thread: PluginSidebarThread) =>
 interface ListContext {
   activeThreadId: string | null;
   onNavigate: () => void;
-  sections: readonly PluginSidebarSection[];
   labelOf: (thread: PluginSidebarThread) => string;
   /** The muted line under a title; in Project mode the group header already names the repo. */
   subtitleOf: (thread: PluginSidebarThread) => string | null;
@@ -294,7 +287,6 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
   const context: ListContext = {
     activeThreadId,
     onNavigate,
-    sections,
     labelOf: (thread) =>
       (needsRepo(thread)
         ? (repos?.[repoKey(thread)]?.repo ?? lastRepo.current.get(thread.id))
@@ -894,29 +886,10 @@ function Row({
         ? null
         : [KINDS[kind].label, ownSubtitle !== parentSubtitle ? ownSubtitle : null].filter(Boolean).join(" · ");
   const branch = thread.environment?.branchName ?? null;
-  const inline: PluginThreadActionsInlineItem[] = [
-    {
-      key: "move-to-section",
-      group: THREAD_ACTION_GROUPS.organize,
-      action: {
-        label: "Move to section",
-        icon: "MoveTo",
-        disabled: context.sections.length === 0,
-        choices: {
-          items: [
-            { id: NO_SECTION, label: "No section", selected: thread.sectionId === null },
-            ...context.sections.map((s) => ({ id: s.id, label: s.name, selected: thread.sectionId === s.id })),
-          ],
-        },
-        run: ({ value }) =>
-          void sdk.threads.update({ threadId: thread.id, sectionId: value && value !== NO_SECTION ? value : null }),
-      },
-    },
-  ];
   const requestRename = () => setRenaming(true);
 
   return (
-    <ThreadActionsContextMenu thread={thread} inline={inline} requestRename={requestRename} disabled={renaming}>
+    <ThreadActionsContextMenu thread={thread} requestRename={requestRename} disabled={renaming}>
       <div
         className={cn(
           "group/row relative flex items-start gap-2.5 rounded-lg border px-2 transition-colors duration-150 ease-out",
@@ -1000,7 +973,6 @@ function Row({
         </div>
         <ThreadActionsMenu
           thread={thread}
-          inline={inline}
           requestRename={requestRename}
           align="end"
           trigger={(props) => (
