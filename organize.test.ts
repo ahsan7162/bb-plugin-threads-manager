@@ -1,0 +1,508 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  agentNodes,
+  agentState,
+  badgeSince,
+  buildLayout,
+  createdPrUrls,
+  dateBucket,
+  foldPathTo,
+  foldSubagentTrace,
+  foldSubagents,
+  formatAge,
+  formatClock,
+  formatDuration,
+  inferRepo,
+  linkedPrUrls,
+  modelOfLine,
+  parsePrUrl,
+  promptOfLine,
+  prSignals,
+  rowBadge,
+  prsKey,
+  scanKeyOfPrsKey,
+  shownSubagentState,
+  summarizeAgents,
+  threadIdOfRepoKey,
+  toPullRequest,
+  workflowLabel,
+  type AgentThread,
+  type ListThread,
+  type RawPullRequest,
+  type SubagentEvent,
+  type TraceEvent,
+  withReport,
+  EMPTY_TRACE,
+} from "./organize.ts";
+
+const at = (y: number, m: number, d: number, h = 12, min = 0) =>
+  new Date(y, m - 1, d, h, min).getTime();
+const NOW = at(2026, 10, 29, 9, 30);
+
+type TestThread = ListThread & AgentThread;
+function thread(id: string, extra: Partial<TestThread> = {}): TestThread {
+  return {
+    id,
+    displayTitle: id,
+    parentThreadId: null,
+    lifecycleOwnerThreadId: null,
+    originKind: null,
+    originPluginId: null,
+    isHidden: false,
+    indicator: "none",
+    hasPendingInteraction: false,
+    sectionId: null,
+    isPinned: false,
+    pinnedAt: null,
+    pinSortKey: null,
+    status: "idle",
+    latestAttentionAt: NOW - 60_000,
+    ...extra,
+  };
+}
+
+test("dateBucket splits on local midnight", () => {
+  assert.equal(dateBucket(at(2026, 10, 29, 0, 0), NOW), "today");
+  assert.equal(dateBucket(at(2026, 10, 28, 23, 59), NOW), "yesterday");
+  assert.equal(dateBucket(at(2026, 10, 28, 0, 0), NOW), "yesterday");
+  assert.equal(dateBucket(at(2026, 10, 27, 23, 59), NOW), "week");
+  assert.equal(dateBucket(at(2026, 10, 23, 0, 0), NOW), "week");
+  assert.equal(dateBucket(at(2026, 10, 22, 23, 59), NOW), "older");
+});
+
+test("rowBadge: needs you, host, then runtime, then unread", () => {
+  const base = { status: "idle", runtimeStatus: "idle", indicator: "none", hasPendingInteraction: false, isUnread: false };
+  const label = (extra: Partial<typeof base>) => rowBadge({ ...base, ...extra })?.label ?? null;
+  assert.equal(label({ status: "active", runtimeStatus: "active", hasPendingInteraction: true }), "Waiting for input");
+  assert.equal(label({ status: "active", runtimeStatus: "waiting-for-host" }), "Waiting for host");
+  assert.equal(label({ status: "active", runtimeStatus: "provisioning" }), "Provisioning");
+  assert.equal(label({ status: "active", runtimeStatus: "active" }), "Running");
+  assert.equal(label({ status: "active", runtimeStatus: "some-newer-status" }), "Running");
+  assert.equal(label({ status: "error", runtimeStatus: "error", isUnread: true }), "Error");
+  assert.equal(label({ indicator: "unread-error", isUnread: true }), "Failed");
+  assert.equal(label({ indicator: "unread-success", isUnread: true }), "Finished, not read yet");
+  assert.equal(label({}), null);
+});
+
+test("badgeSince: first sight uses last attention, a change seen here uses now", () => {
+  const seen = new Map<string, { state: string; at: number }>();
+  const t = { id: "t", latestAttentionAt: 100 };
+  const running = { tone: "running" as const, label: "Running" };
+  assert.equal(badgeSince(seen, t, running, 500), 100);
+  assert.equal(badgeSince(seen, t, running, 900), 100);
+  assert.equal(badgeSince(seen, t, null, 1000), 1000);
+  assert.equal(badgeSince(seen, t, running, 2000), 2000);
+});
+
+test("formatClock is local month, day and 24-hour time", () => {
+  assert.equal(formatClock(at(2026, 11, 15, 1, 9)), "Nov 15, 01:09");
+  assert.equal(formatClock(at(2026, 11, 15, 13, 45)), "Nov 15, 13:45");
+});
+
+test("pinned, then sections in server order, then date buckets", () => {
+  const threads = [
+    thread("old", { latestAttentionAt: at(2026, 10, 1) }),
+    thread("pinB", { isPinned: true, pinnedAt: 2 }),
+    thread("pinA", { isPinned: true, pinnedAt: 1 }),
+    thread("pinKeyed", { isPinned: true, pinnedAt: 9, pinSortKey: "a" }),
+    thread("inSection", { sectionId: "s1" }),
+    thread("ghostSection", { sectionId: "deleted" }),
+    thread("running", { status: "active", latestAttentionAt: at(2026, 10, 2) }),
+    thread("yday", { latestAttentionAt: at(2026, 10, 28) }),
+  ];
+  const layout = buildLayout(
+    threads,
+    [
+      { id: "s2", name: "Empty" },
+      { id: "s1", name: "Work" },
+    ],
+    { now: NOW, groupBy: "date", labelOf: () => "x" },
+  );
+  assert.deepEqual(layout.pinned.map((n) => n.thread.id), ["pinKeyed", "pinA", "pinB"]);
+  assert.deepEqual(
+    layout.sections.map((g) => [g.label, g.nodes.map((n) => n.thread.id)]),
+    [
+      ["Empty", []],
+      ["Work", ["inSection"]],
+    ],
+  );
+  assert.deepEqual(
+    layout.rest.map((g) => [g.label, g.nodes.map((n) => n.thread.id)]),
+    [
+      ["Today", ["running", "ghostSection"]],
+      ["Yesterday", ["yday"]],
+      ["Older", ["old"]],
+    ],
+  );
+});
+
+test("children nest under their parent unless pinned or filed apart", () => {
+  const layout = buildLayout(
+    [
+      thread("parent", { isPinned: true, pinnedAt: 1 }),
+      thread("child", { parentThreadId: "parent" }),
+      thread("grandchild", { parentThreadId: "child" }),
+      thread("filed", { parentThreadId: "parent", sectionId: "s1" }),
+      thread("loose", {}),
+      thread("pinnedFork", { parentThreadId: "loose", isPinned: true, pinnedAt: 2 }),
+      thread("orphan", { parentThreadId: "gone" }),
+      thread("self", { parentThreadId: "self" }),
+    ],
+    [{ id: "s1", name: "Work" }],
+    { now: NOW, groupBy: "date", labelOf: () => "x" },
+  );
+  assert.deepEqual(layout.pinned.map((n) => n.thread.id), ["parent", "pinnedFork"]);
+  const [parent] = layout.pinned;
+  assert.deepEqual(parent?.children.map((n) => n.thread.id), ["child"]);
+  assert.equal(parent?.children[0]?.children[0]?.thread.id, "grandchild");
+  assert.deepEqual(layout.sections[0]?.nodes.map((n) => n.thread.id), ["filed"]);
+  assert.deepEqual(layout.rest[0]?.nodes.map((n) => n.thread.id).sort(), ["loose", "orphan", "self"]);
+});
+
+const worker = (id: string, owner: string, extra: Partial<TestThread> = {}) =>
+  thread(id, { isHidden: true, originPluginId: "workflows", lifecycleOwnerThreadId: owner, ...extra });
+
+test("workflow agents nest under their owner, one group per workflow; orphans are dropped", () => {
+  const layout = buildLayout(
+    [
+      thread("origin"),
+      thread("child", { parentThreadId: "origin" }),
+      thread("fork", { parentThreadId: "origin", originKind: "fork" }),
+      worker("w1", "origin", { displayTitle: "review-changes · 1" }),
+      worker("w2", "origin", { displayTitle: "review-changes · 2" }),
+      worker("w3", "origin", { displayTitle: "audit · 1" }),
+      worker("custom", "origin", { displayTitle: "Check the auth module" }),
+      worker("orphan", "gone", { displayTitle: "review-changes · 3" }),
+      // Another plugin's hidden helper is not a workflow agent, so its owner does not adopt it
+      // (app.tsx filters such threads out before layout).
+      thread("helper", { isHidden: true, originPluginId: "other", lifecycleOwnerThreadId: "origin" }),
+    ],
+    [],
+    { now: NOW, groupBy: "date", labelOf: () => "x" },
+  );
+  const ids = layout.rest.flatMap((g) => g.nodes.map((n) => n.thread.id)).sort();
+  assert.deepEqual(ids, ["helper", "origin"]);
+  const origin = layout.rest[0]!.nodes.find((n) => n.thread.id === "origin")!;
+  assert.equal(origin.kind, null);
+  assert.deepEqual(
+    origin.children.map((n) => [n.thread.id, n.kind]).sort(),
+    [
+      ["child", "spawned"],
+      ["fork", "fork"],
+    ],
+  );
+  assert.deepEqual(
+    origin.workflows.map((g) => [g.key, g.label, g.nodes.map((n) => n.thread.id).sort()]).sort(),
+    [
+      ["workflow:origin:Workflow agents", "Workflow agents", ["custom"]],
+      ["workflow:origin:audit", "audit", ["w3"]],
+      ["workflow:origin:review-changes", "review-changes", ["w1", "w2"]],
+    ],
+  );
+  assert.ok(origin.workflows.every((g) => g.nodes.every((n) => n.kind === "workflow")));
+  assert.equal(agentNodes(origin).length, 6);
+});
+
+test("a folded row reports its agents' most urgent states, nested ones included", () => {
+  assert.equal(agentState(thread("a", { hasPendingInteraction: true, status: "error" })), "needs");
+  assert.equal(agentState(thread("a", { indicator: "waiting-for-input" })), "needs");
+  assert.equal(agentState(thread("a", { status: "error" })), "failed");
+  assert.equal(agentState(thread("a", { indicator: "queued-failed", status: "active" })), "failed");
+  assert.equal(agentState(thread("a", { status: "active" })), "running");
+  assert.equal(agentState(thread("a", { indicator: "unread-success" })), "done");
+
+  const layout = buildLayout(
+    [
+      thread("origin"),
+      thread("child", { parentThreadId: "origin", status: "active" }),
+      thread("grandchild", { parentThreadId: "child", hasPendingInteraction: true }),
+      worker("w1", "origin", { displayTitle: "flow · 1", status: "error" }),
+      worker("w2", "origin", { displayTitle: "flow · 2" }),
+    ],
+    [],
+    { now: NOW, groupBy: "date", labelOf: () => "x" },
+  );
+  const origin = layout.rest[0]!.nodes[0]!;
+  assert.deepEqual(summarizeAgents(agentNodes(origin)), { count: 4, needs: 1, failed: 1, running: 1 });
+  assert.deepEqual(summarizeAgents([]), { count: 0, needs: 0, failed: 0, running: 0 });
+});
+
+test("foldPathTo opens every row above a thread, workflow group included", () => {
+  const layout = buildLayout(
+    [
+      thread("origin"),
+      thread("child", { parentThreadId: "origin" }),
+      thread("grandchild", { parentThreadId: "child" }),
+      worker("w1", "child", { displayTitle: "flow · 1" }),
+    ],
+    [],
+    { now: NOW, groupBy: "date", labelOf: () => "x" },
+  );
+  const nodes = layout.rest[0]!.nodes;
+  assert.deepEqual(foldPathTo(nodes, "origin"), []);
+  assert.deepEqual(foldPathTo(nodes, "grandchild"), ["thread:origin", "thread:child"]);
+  assert.deepEqual(foldPathTo(nodes, "w1"), ["thread:origin", "thread:child", "workflow:child:flow"]);
+  assert.equal(foldPathTo(nodes, "missing"), null);
+});
+
+test("workflowLabel reads bb's default agent title", () => {
+  assert.equal(workflowLabel("review-changes · 12"), "review-changes");
+  assert.equal(workflowLabel("a · b · 3"), "a · b");
+  assert.equal(workflowLabel("Check the auth module"), "Workflow agents");
+  assert.equal(workflowLabel("review-changes · x"), "Workflow agents");
+});
+
+test("project grouping uses the row label, newest group first", () => {
+  const labels: Record<string, string> = { a: "billing-service", b: "portfolio-v2", c: "billing-service" };
+  const layout = buildLayout(
+    [
+      thread("a", { latestAttentionAt: at(2026, 10, 20) }),
+      thread("b", { latestAttentionAt: at(2026, 10, 28) }),
+      thread("c", { latestAttentionAt: at(2026, 10, 10) }),
+    ],
+    [],
+    { now: NOW, groupBy: "project", labelOf: (t) => labels[t.id]! },
+  );
+  assert.deepEqual(
+    layout.rest.map((g) => [g.label, g.nodes.map((n) => n.thread.id)]),
+    [
+      ["portfolio-v2", ["b"]],
+      ["billing-service", ["a", "c"]],
+    ],
+  );
+});
+
+test("inferRepo prefers the folder the thread edited over ones it only read", () => {
+  const root = "/Users/me/code";
+  const items = [
+    { type: "fileChange", changes: [{ path: `${root}/thread-organizer/app.tsx` }] },
+    { type: "commandExecution", command: `cat ${root}/notes-app/a ${root}/notes-app/b ${root}/notes-app/c` },
+    { type: "commandExecution", command: `grep -r x ${root}/notes-app/node_modules` },
+    { type: "fileRead", path: `${root}/.claude/settings.json` },
+  ];
+  assert.equal(inferRepo(items, root), "thread-organizer");
+  assert.equal(inferRepo(items.slice(1), `${root}/`), "notes-app");
+});
+
+test("inferRepo counts cd, breaks ties by recency, ignores the root itself", () => {
+  const root = "/r";
+  assert.equal(
+    inferRepo(
+      [
+        { type: "commandExecution", command: "cd /r/new && git status" },
+        { type: "commandExecution", command: "ls /r/old /r/old/x /r/old/y" },
+      ],
+      root,
+    ),
+    "new",
+  );
+  assert.equal(
+    inferRepo(
+      [
+        { type: "fileRead", path: "/r/b/x" },
+        { type: "fileRead", path: "/r/a/x" },
+      ],
+      root,
+    ),
+    "b",
+  );
+  assert.equal(inferRepo([{ type: "commandExecution", command: "cd /r && ls /rx/y" }], root), null);
+  assert.equal(inferRepo([], ""), null);
+});
+
+test("createdPrUrls keeps links printed by gh pr create, oldest first, once each", () => {
+  const out = "acting as: me\nhttps://github.com/get-bb/marketplace/pull/743\n";
+  assert.deepEqual(
+    createdPrUrls([
+      { command: "gh pr list", aggregatedOutput: "https://github.com/a/b/pull/1" },
+      { command: "cd x && gh  pr create --fill", aggregatedOutput: out },
+      { command: "gh pr create --title t", aggregatedOutput: `already exists:\n${"https://github.com/get-bb/marketplace/pull/743"}` },
+      { command: "git push && gh pr create", aggregatedOutput: "https://github.com/acme/billing-service/pull/2284" },
+      { command: "gh pr create", aggregatedOutput: null },
+      { aggregatedOutput: "https://github.com/a/b/pull/2" },
+      // Mentions, not runs: quoted in a script, or a link that is not on its own line.
+      { command: "python3 -c \"print('gh pr create' in s)\"", aggregatedOutput: "https://github.com/a/b/pull/3" },
+      { command: "grep -n 'gh pr create' x.ts", aggregatedOutput: "x.ts:1: https://github.com/a/b/pull/4" },
+      { command: "FOO=1 gh pr create", aggregatedOutput: "see https://github.com/a/b/pull/5 now" },
+      { command: "GH_HOST=github.com gh pr create -f", aggregatedOutput: "  https://github.com/a/b/pull/6  " },
+    ]),
+    [
+      "https://github.com/get-bb/marketplace/pull/743",
+      "https://github.com/acme/billing-service/pull/2284",
+      "https://github.com/a/b/pull/6",
+    ],
+  );
+});
+
+test("linkedPrUrls finds PR links anywhere in the user's messages, deep links as their PR", () => {
+  assert.deepEqual(
+    linkedPrUrls([
+      "review https://github.com/acme/a/pull/12 please",
+      "comment (https://github.com/acme/a/pull/12#discussion_r99) and [b](https://github.com/o/b.js/pull/3/files):",
+      "not a PR: https://github.com/acme/a/issues/4",
+    ]),
+    ["https://github.com/acme/a/pull/12", "https://github.com/o/b.js/pull/3"],
+  );
+});
+
+test("parsePrUrl splits a PR link and rejects anything else", () => {
+  assert.deepEqual(parsePrUrl("https://github.com/get-bb/marketplace/pull/743"), {
+    owner: "get-bb",
+    repo: "marketplace",
+    number: 743,
+  });
+  assert.equal(parsePrUrl("https://github.com/get-bb/marketplace/issues/743"), null);
+  assert.equal(parsePrUrl("https://github.com/a/b/pull/1/files"), null);
+});
+
+test("toPullRequest maps GitHub's states onto the badge", () => {
+  const raw = (o: Partial<RawPullRequest>, rollup: string | null = "SUCCESS"): RawPullRequest => ({
+    number: 7,
+    title: "t",
+    url: "https://github.com/a/b/pull/7",
+    state: "OPEN",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    additions: 24,
+    deletions: 0,
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup === null ? null : { state: rollup } } }] },
+    ...o,
+  });
+  const url = "https://github.com/a/b/pull/7";
+  assert.equal(toPullRequest(url, raw({})).state, "open");
+  assert.equal(toPullRequest(url, raw({ isDraft: true })).state, "draft");
+  assert.equal(toPullRequest(url, raw({ state: "MERGED" })).state, "merged");
+  assert.equal(toPullRequest(url, raw({ state: "CLOSED" })).state, "closed");
+  assert.equal(toPullRequest(url, raw({}, "FAILURE")).checks.state, "failing");
+  assert.equal(toPullRequest(url, raw({}, "EXPECTED")).checks.state, "pending");
+  assert.equal(toPullRequest(url, raw({}, null)).checks.state, "no_checks");
+  assert.equal(toPullRequest(url, raw({ mergeable: "CONFLICTING" })).mergeability?.state, "conflicts");
+  assert.deepEqual([toPullRequest(url, raw({})).additions, toPullRequest(url, raw({})).deletions], [24, 0]);
+  // Checks by count, the review decision, and comments with the review threads still open.
+  const busy = toPullRequest(url, {
+    ...raw({ reviewDecision: "CHANGES_REQUESTED", comments: { totalCount: 2 }, reviewThreads: { totalCount: 3, nodes: [{ isResolved: true }, { isResolved: false }, { isResolved: false }] } }),
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: {
+      checkRunCountsByState: [{ state: "SUCCESS", count: 7 }, { state: "FAILURE", count: 2 }, { state: "IN_PROGRESS", count: 1 }],
+      statusContextCountsByState: [{ state: "ERROR", count: 1 }, { state: "SUCCESS", count: 5 }],
+    } } } }] },
+  });
+  assert.deepEqual(busy.checks, { state: "failing", passedCount: 12, failedCount: 3, pendingCount: 1 });
+  assert.equal(toPullRequest(url, raw({ headRefName: "feature/x" })).headRefName, "feature/x");
+  assert.deepEqual([busy.review, busy.comments], [{ state: "changes_requested" }, { total: 5, unresolved: 2 }]);
+  assert.deepEqual(prSignals([busy, toPullRequest(url, raw({ state: "MERGED" }, "FAILURE"))]), {
+    checks: "failing", failed: 3, comments: 5, unresolved: 2, conflicts: false, review: "changes_requested", attention: "blocked",
+  });
+  // Open review threads alone are pending, not blocked.
+  const threads = { totalCount: 1, nodes: [{ isResolved: false }] };
+  assert.equal(prSignals([toPullRequest(url, raw({ reviewThreads: threads }))]).attention, "pending");
+  assert.deepEqual(prSignals([toPullRequest(url, raw({ reviewDecision: "APPROVED" }))]), {
+    checks: "passing", failed: 0, comments: 0, unresolved: 0, conflicts: false, review: "approved", attention: null,
+  });
+  assert.deepEqual(toPullRequest(url, null), {
+    number: 7,
+    title: url,
+    url,
+    state: "unknown",
+    checks: { state: "unknown" },
+  });
+});
+
+test("prsKey re-reads history per turn and refreshes states per tick", () => {
+  const t = { id: "thr_1", latestAttentionAt: 5, status: "idle" };
+  assert.equal(scanKeyOfPrsKey(prsKey(t, 1)), scanKeyOfPrsKey(prsKey(t, 2)));
+  assert.notEqual(prsKey(t, 1), prsKey(t, 2));
+  assert.equal(threadIdOfRepoKey(prsKey(t, 3)), "thr_1");
+});
+
+test("subagent state comes from its local_agent task, merged across reads", () => {
+  const started = (id: string, at: number, item: Partial<SubagentEvent["item"]> = {}): SubagentEvent => ({
+    seq: at,
+    type: "item/started",
+    at,
+    item: { type: "commandExecution", id, ...item },
+  });
+  const finished = (parent: string, taskStatus: string, at: number): SubagentEvent => ({
+    seq: at,
+    type: "item/backgroundTask/completed",
+    at,
+    item: { type: "backgroundTask", id: `${parent}-task`, taskType: "local_agent", taskStatus, parentToolCallId: parent, usage: { toolUses: 9, durationMs: 4000 } },
+  });
+  const task = (parent: string, at: number, taskType = "local_agent") =>
+    started(`${parent}-task`, at, { type: "backgroundTask", taskType, taskStatus: "running", parentToolCallId: parent });
+  // The delegation item says nothing useful: a background one "completes" at launch.
+  const first = foldSubagents([], [
+    ...["ok", "bad", "gone", "codex"].map((id, i) => started(id, 1000 + i, { type: "delegation", label: id })),
+    task("ok", 1100),
+    task("bad", 1100),
+    task("gone", 1100),
+    started("step1", 1200, { parentToolCallId: "ok" }),
+    started("step2", 1300, { parentToolCallId: "ok" }),
+    started("bash", 1300, { type: "backgroundTask", taskType: "local_bash", parentToolCallId: "ok" }),
+  ]);
+  assert.deepEqual(
+    first.map((a) => [a.id, a.state, a.steps]),
+    [["ok", "running", 2], ["bad", "running", 0], ["gone", "running", 0], ["codex", "started", 0]],
+  );
+  // A later read finishes them; usage wins over the counted steps.
+  const second = foldSubagents(first, [finished("ok", "completed", 5000), finished("bad", "killed", 5000), finished("gone", "stopped", 5000)]);
+  assert.deepEqual(
+    second.map((a) => [a.id, a.state, a.steps, a.durationMs]),
+    [["ok", "done", 9, 4000], ["bad", "failed", 9, 4000], ["gone", "failed", 9, 4000], ["codex", "started", 0, null]],
+  );
+  // A task bb never saw finish is "started" once its thread cannot be running it.
+  assert.equal(shownSubagentState(first[0]!, true), "running");
+  assert.equal(shownSubagentState(first[0]!, false), "started");
+  assert.equal(shownSubagentState(second[0]!, false), "done");
+  // Subagents count toward the pill: running and failed are urgent, done and started are not.
+  assert.deepEqual(summarizeAgents([], () => [], ["running", "failed", "done", "started"]), { count: 4, needs: 0, failed: 1, running: 1 });
+  assert.deepEqual([formatDuration(42_000), formatDuration(14 * 60_000), formatDuration(65 * 60_000)], ["42s", "14m", "1h 5m"]);
+  assert.deepEqual(
+    [-5, 59_000, 4 * 60_000, 3 * 3_600_000, 47 * 3_600_000, 9 * 24 * 3_600_000, 400 * 24 * 3_600_000].map(formatAge),
+    ["now", "now", "4m", "3h", "1d", "1w", "1y"],
+  );
+});
+
+test("a subagent's trace: bb's step lines, its messages, and its handback as the report", () => {
+  const ev = (type: string, item: TraceEvent["item"], sessionId?: string): TraceEvent => ({ type, item, sessionId });
+  const look = (pending: string, completed: string, title: string) => ({ label: { pending, completed }, title, icon: { glyph: "Terminal" } });
+  const cmd = { type: "commandExecution", id: "c1", parentToolCallId: "d1", presentation: look("Running command", "Ran command", "git status\ngit log -1") };
+  const first = foldSubagentTrace(EMPTY_TRACE, "d1", [
+    ev("item/started", { type: "backgroundTask", id: "t1", taskType: "local_agent", familyId: "a123", parentToolCallId: "d1" }, "sess-1"),
+    ev("item/started", cmd),
+    ev("item/completed", { type: "reasoning", id: "r1", parentToolCallId: "d1" }),
+    ev("item/started", { type: "commandExecution", id: "other", parentToolCallId: "d2", presentation: look("Running command", "Ran command", "ls") }),
+  ]);
+  assert.deepEqual(first.steps.map((s) => [s.text, s.state, s.full]), [["Running command git status", "running", "Running command git status\ngit log -1"]]);
+  assert.deepEqual([first.sessionId, first.agentId], ["sess-1", "a123"]);
+  // A later read completes the step in place and adds the rest.
+  const second = foldSubagentTrace(first, "d1", [
+    ev("item/completed", { ...cmd, status: "completed" }),
+    ev("item/completed", { type: "fileChange", id: "f1", parentToolCallId: "d1", status: "failed", presentation: look("Editing file", "Edited file", "app.tsx") }),
+    ev("item/completed", { type: "agentMessage", id: "m1", parentToolCallId: "d1", text: "Found it." }),
+    ev("item/completed", { type: "toolCall", id: "h1", tool: "SubagentHandback", parentToolCallId: "d1", arguments: { message: "**Done.**" } }),
+  ]);
+  assert.deepEqual(second.steps.map((s) => [s.kind, s.text, s.state]), [
+    ["step", "Ran command git status", "done"],
+    ["step", "Edited file app.tsx", "failed"],
+    ["message", "Found it.", "done"],
+  ]);
+  assert.equal(second.report, "**Done.**");
+  // Without a handback, a finished subagent's last message is its report, shown once.
+  const noHandback = { ...second, report: null };
+  assert.equal(withReport(noHandback, false).report, null);
+  assert.deepEqual([withReport(noHandback, true).report, withReport(noHandback, true).steps.length], ["Found it.", 2]);
+});
+
+test("a subagent transcript's first line is its prompt; its first assistant line names its model", () => {
+  assert.equal(promptOfLine(JSON.stringify({ type: "user", message: { role: "user", content: "Fix the bug" } })), "Fix the bug");
+  assert.equal(
+    promptOfLine(JSON.stringify({ message: { content: [{ type: "text", text: "Part one" }, { type: "image" }, { type: "text", text: "two" }] } })),
+    "Part one\ntwo",
+  );
+  assert.equal(promptOfLine("{not json"), null);
+  const assistant = JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-opus-5-5", content: [] } });
+  assert.equal(modelOfLine(assistant), "claude-opus-5-5");
+  // A user line that quotes a model (a tool result) is not the agent's own model.
+  assert.equal(modelOfLine(JSON.stringify({ type: "user", message: { role: "user", content: '"assistant" said "model":"x"' } })), null);
+});

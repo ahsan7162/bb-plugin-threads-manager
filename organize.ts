@@ -1,0 +1,829 @@
+// Pure grouping and repo-detection logic for the thread list. No I/O, so
+// organize.test.ts covers it directly; server.ts and app.tsx both import it.
+import type { PullRequest } from "./contract";
+
+export type GroupBy = "date" | "project";
+export type Bucket = "today" | "yesterday" | "week" | "older";
+
+export const BUCKET_LABELS: Record<Bucket, string> = {
+  today: "Today",
+  yesterday: "Yesterday",
+  week: "This week",
+  older: "Older",
+};
+const BUCKET_ORDER: readonly Bucket[] = ["today", "yesterday", "week", "older"];
+const BUSY = new Set(["starting", "active", "pending", "stopping"]);
+
+/** The fields grouping reads; bb's PluginSidebarThread satisfies it. */
+export interface ListThread {
+  id: string;
+  displayTitle: string;
+  parentThreadId: string | null;
+  lifecycleOwnerThreadId: string | null;
+  originKind: string | null;
+  originPluginId: string | null;
+  isHidden: boolean;
+  sectionId: string | null;
+  isPinned: boolean;
+  pinnedAt: number | null;
+  pinSortKey: string | null;
+  status: string;
+  latestAttentionAt: number;
+}
+
+/** How a nested thread came to exist under the one above it. */
+export type AgentKind = "spawned" | "fork" | "workflow";
+
+/** bb's workflows plugin runs each agent as a hidden thread owned by the thread that started the run. */
+export const WORKFLOWS_PLUGIN = "workflows";
+
+export function isWorkflowWorker(thread: { isHidden: boolean; originPluginId: string | null }): boolean {
+  return thread.isHidden && thread.originPluginId === WORKFLOWS_PLUGIN;
+}
+
+export function agentKind(thread: { isHidden: boolean; originPluginId: string | null; originKind: string | null }): AgentKind {
+  if (isWorkflowWorker(thread)) return "workflow";
+  return thread.originKind === "fork" ? "fork" : "spawned";
+}
+
+export interface TreeNode<T> {
+  thread: T;
+  /** Null for a row shown at the top of its group. */
+  kind: AgentKind | null;
+  /** Spawned children and forks. */
+  children: TreeNode<T>[];
+  /** Workflow agents, one group per workflow. */
+  workflows: WorkflowGroup<T>[];
+}
+export interface WorkflowGroup<T> {
+  /** Fold key, unique in the list. */
+  key: string;
+  label: string;
+  nodes: TreeNode<T>[];
+}
+export interface Group<T> {
+  key: string;
+  label: string;
+  nodes: TreeNode<T>[];
+}
+export interface Layout<T> {
+  pinned: TreeNode<T>[];
+  sections: Group<T>[];
+  rest: Group<T>[];
+}
+
+/**
+ * Local-calendar bucket. "This week" is the 5 days before yesterday (a rolling
+ * week including today), not the calendar week. Days step with setDate so DST
+ * days of 23 or 25 hours land correctly.
+ */
+export function dateBucket(at: number, now: number): Bucket {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  if (at >= start.getTime()) return "today";
+  start.setDate(start.getDate() - 1);
+  if (at >= start.getTime()) return "yesterday";
+  start.setDate(start.getDate() - 5);
+  return at >= start.getTime() ? "week" : "older";
+}
+
+/**
+ * When a thread last did something. Reading a thread bumps `updatedAt`, so
+ * that field would move old threads into Today; running threads count as now.
+ */
+export function activityAt(thread: ListThread, now: number): number {
+  return BUSY.has(thread.status) ? now : thread.latestAttentionAt;
+}
+
+/**
+ * Pinned first, then each custom section in server order (empty ones too, so a
+ * new section shows), then everything else by date bucket or by `labelOf`.
+ * Children sit under their parent wherever it is placed, unless pinned or put
+ * in another section on their own; a child whose parent is not listed stands alone.
+ * Workflow agents sit under the thread that owns them, grouped per workflow; one
+ * whose owner is not listed is dropped, since bb keeps those threads hidden.
+ */
+export function buildLayout<T extends ListThread>(
+  threads: readonly T[],
+  sections: readonly { id: string; name: string }[],
+  options: { now: number; groupBy: GroupBy; labelOf: (thread: T) => string },
+): Layout<T> {
+  const { now } = options;
+  const byNewest = (a: T, b: T) => activityAt(b, now) - activityAt(a, now);
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const childrenOf = new Map<string, T[]>();
+  const roots: T[] = [];
+  for (const thread of threads) {
+    const worker = isWorkflowWorker(thread);
+    const parentId = byId.has(thread.parentThreadId ?? "")
+      ? thread.parentThreadId
+      : worker
+        ? thread.lifecycleOwnerThreadId
+        : null;
+    const parent = parentId === thread.id ? undefined : byId.get(parentId ?? "");
+    if (worker && parent === undefined) continue;
+    // A child the user pinned or filed apart from its parent goes where they put it.
+    const placedApart =
+      parent !== undefined &&
+      ((thread.isPinned && !parent.isPinned) ||
+        (thread.sectionId !== null && thread.sectionId !== parent.sectionId));
+    if (parent !== undefined && !placedApart) {
+      childrenOf.set(parent.id, [...(childrenOf.get(parent.id) ?? []), thread]);
+    } else {
+      roots.push(thread);
+    }
+  }
+  const seen = new Set<string>();
+  const node = (thread: T, kind: AgentKind | null): TreeNode<T> => {
+    seen.add(thread.id);
+    const kids = (childrenOf.get(thread.id) ?? [])
+      .filter((child) => !seen.has(child.id))
+      .sort(byNewest);
+    const children: TreeNode<T>[] = [];
+    const workflows = new Map<string, WorkflowGroup<T>>();
+    for (const child of kids) {
+      const childKind = agentKind(child);
+      const childNode = node(child, childKind);
+      if (childKind !== "workflow") {
+        children.push(childNode);
+        continue;
+      }
+      const label = workflowLabel(child.displayTitle);
+      const key = `workflow:${thread.id}:${label}`;
+      const group = workflows.get(key) ?? { key, label, nodes: [] };
+      group.nodes.push(childNode);
+      workflows.set(key, group);
+    }
+    return { thread, kind, children, workflows: [...workflows.values()] };
+  };
+  const root = (thread: T) => node(thread, null);
+
+  const pinned = roots
+    .filter((thread) => thread.isPinned)
+    .sort((a, b) => {
+      if (a.pinSortKey !== null && b.pinSortKey !== null) {
+        return a.pinSortKey < b.pinSortKey ? -1 : a.pinSortKey > b.pinSortKey ? 1 : 0;
+      }
+      if (a.pinSortKey !== null) return -1;
+      if (b.pinSortKey !== null) return 1;
+      return (a.pinnedAt ?? 0) - (b.pinnedAt ?? 0);
+    });
+  const unpinned = roots.filter((thread) => !thread.isPinned).sort(byNewest);
+  const sectionIds = new Set(sections.map((section) => section.id));
+  const sectioned = sections.map((section) => ({
+    key: section.id,
+    label: section.name,
+    threads: unpinned.filter((thread) => thread.sectionId === section.id),
+  }));
+  const loose = unpinned.filter(
+    (thread) => thread.sectionId === null || !sectionIds.has(thread.sectionId),
+  );
+
+  const rest = new Map<string, { key: string; label: string; threads: T[] }>();
+  if (options.groupBy === "date") {
+    for (const bucket of BUCKET_ORDER) {
+      rest.set(bucket, { key: bucket, label: BUCKET_LABELS[bucket], threads: [] });
+    }
+  }
+  for (const thread of loose) {
+    const key =
+      options.groupBy === "date"
+        ? dateBucket(activityAt(thread, now), now)
+        : options.labelOf(thread);
+    // Date groups were seeded above with their labels; a project key is its label.
+    const group = rest.get(key) ?? { key, label: key, threads: [] };
+    group.threads.push(thread);
+    rest.set(key, group);
+  }
+
+  return {
+    pinned: pinned.map(root),
+    sections: sectioned.map((group) => ({ ...group, nodes: group.threads.map(root) })),
+    // Project groups keep first-seen order, which is newest activity first.
+    rest: [...rest.values()]
+      .filter((group) => group.threads.length > 0)
+      .map((group) => ({ key: group.key, label: group.label, nodes: group.threads.map(root) })),
+  };
+}
+
+/**
+ * The workflow an agent belongs to, read from bb's default agent title "<workflow> · <n>".
+ * shortcut: the sidebar view does not expose the run id, so two runs of one workflow under
+ * one thread share a group, and agents given custom titles group as "Workflow agents";
+ * group by run if bb adds the run id (pluginMetadata) to PluginSidebarThread.
+ */
+export function workflowLabel(title: string): string {
+  return /^(.+) · \d+$/.exec(title)?.[1] ?? "Workflow agents";
+}
+
+/** Everything nested directly under a row: spawned children, forks, then workflow agents. */
+export function agentNodes<T>(node: TreeNode<T>): TreeNode<T>[] {
+  return [...node.children, ...node.workflows.flatMap((group) => group.nodes)];
+}
+
+/** The fields agent status reads; bb's PluginSidebarThread satisfies it. */
+export interface AgentThread {
+  status: string;
+  indicator: string;
+  hasPendingInteraction: boolean;
+}
+export type AgentState = "needs" | "failed" | "running" | "done";
+
+/** One agent's state, in the order a folded parent reports them: needs you, failed, running. */
+export function agentState(thread: AgentThread): AgentState {
+  if (thread.hasPendingInteraction || thread.indicator === "waiting-for-input") return "needs";
+  if (thread.status === "error" || thread.indicator === "unread-error" || thread.indicator === "queued-failed") {
+    return "failed";
+  }
+  return BUSY.has(thread.status) ? "running" : "done";
+}
+
+export interface AgentSummary {
+  count: number;
+  needs: number;
+  failed: number;
+  running: number;
+}
+
+/**
+ * Counts the nodes, everything nested under them, and their subagents, plus `own` (the
+ * subagents of the row the nodes sit under), so a folded row can report it.
+ */
+export function summarizeAgents<T extends AgentThread>(
+  nodes: readonly TreeNode<T>[],
+  subagentsOf: (thread: T) => readonly SubagentState[] = () => [],
+  own: readonly SubagentState[] = [],
+): AgentSummary {
+  const summary: AgentSummary = { count: 0, needs: 0, failed: 0, running: 0 };
+  const add = (state: AgentState | SubagentState) => {
+    summary.count += 1;
+    if (state === "needs" || state === "failed" || state === "running") summary[state] += 1;
+  };
+  const visit = (node: TreeNode<T>) => {
+    add(agentState(node.thread));
+    subagentsOf(node.thread).forEach(add);
+    agentNodes(node).forEach(visit);
+  };
+  own.forEach(add);
+  nodes.forEach(visit);
+  return summary;
+}
+
+/**
+ * A Claude Code subagent (an Agent tool call) inside a thread. "started" means bb has no
+ * task state for it: it never reported one, or it stopped reporting while unfinished.
+ */
+export type SubagentState = "started" | "running" | "done" | "failed";
+export interface Subagent {
+  /** The delegation item's id. */
+  id: string;
+  /** The event that started it; its steps come after. */
+  seq: number;
+  label: string;
+  state: SubagentState;
+  startedAt: number;
+  steps: number;
+  /** Set once finished. */
+  durationMs: number | null;
+}
+
+/** A thread event, trimmed to the fields subagent tracking reads. */
+export interface SubagentEvent {
+  seq: number;
+  type: string;
+  at: number;
+  item: {
+    type: string;
+    id: string;
+    label?: string;
+    taskType?: string;
+    taskStatus?: string;
+    parentToolCallId?: string;
+    usage?: { toolUses: number; durationMs: number };
+  };
+}
+
+/**
+ * Folds new `item/started` and `item/backgroundTask/completed` events into the subagents
+ * known so far, oldest event first. The delegation item completes when a background agent
+ * is launched, so state comes from the `local_agent` task Claude Code opens for every
+ * subagent (foreground ones too), linked by `parentToolCallId`.
+ */
+export function foldSubagents(previous: readonly Subagent[], events: readonly SubagentEvent[]): Subagent[] {
+  const agents = new Map(previous.map((agent) => [agent.id, { ...agent }]));
+  for (const { seq, type, at, item } of events) {
+    if (item.type === "delegation") {
+      if (type === "item/started" && !agents.has(item.id)) {
+        agents.set(item.id, { id: item.id, seq, label: item.label || "Subagent", state: "started", startedAt: at, steps: 0, durationMs: null });
+      }
+      continue;
+    }
+    const agent = agents.get(item.parentToolCallId ?? "");
+    if (agent === undefined) continue;
+    if (item.type !== "backgroundTask") {
+      if (type === "item/started") agent.steps += 1;
+    } else if (item.taskType === "local_agent") {
+      if (type === "item/backgroundTask/completed") {
+        // failed, killed or stopped: it did not finish its job.
+        agent.state = item.taskStatus === "completed" ? "done" : "failed";
+        agent.steps = item.usage?.toolUses ?? agent.steps;
+        agent.durationMs = item.usage?.durationMs ?? at - agent.startedAt;
+      } else if (agent.state === "started") {
+        agent.state = "running";
+      }
+    }
+  }
+  return [...agents.values()];
+}
+
+/** One line of a subagent's trace: a step as bb's timeline names it, or a message it wrote. */
+export interface SubagentStep {
+  id: string;
+  kind: "step" | "message";
+  /** bb's icon for the step. */
+  icon: string;
+  /** One line for a step ("Ran command git status"); the whole text for a message. */
+  text: string;
+  /** The step's full title when `text` had to cut it to one line. */
+  full: string | null;
+  state: "running" | "done" | "failed";
+}
+export interface SubagentTrace {
+  steps: SubagentStep[];
+  /** The message its SubagentHandback call carried. */
+  report: string | null;
+  /** Where Claude Code keeps its transcript: the session and the agent's own id. */
+  sessionId: string | null;
+  agentId: string | null;
+}
+/** A thread event, trimmed to the fields a subagent's trace reads. */
+export interface TraceEvent {
+  type: string;
+  sessionId?: string;
+  item: {
+    type: string;
+    id: string;
+    parentToolCallId?: string;
+    status?: string;
+    text?: string;
+    tool?: string;
+    familyId?: string;
+    taskType?: string;
+    arguments?: { message?: unknown };
+    presentation?: { label?: { pending?: string; completed?: string }; title?: string; detail?: string; icon?: { glyph?: string } };
+  };
+}
+export const EMPTY_TRACE: SubagentTrace = { steps: [], report: null, sessionId: null, agentId: null };
+const FULL_CAP = 2000;
+
+/**
+ * Folds `item/started` and `item/completed` events into the trace of subagent `id`: its
+ * direct steps (keyed by item, so a completion updates the line its start drew), its
+ * messages, and its handback report. Reasoning, its task, and other subagents' items are skipped.
+ */
+export function foldSubagentTrace(previous: SubagentTrace, id: string, events: readonly TraceEvent[]): SubagentTrace {
+  const steps = new Map(previous.steps.map((step) => [step.id, step]));
+  let { report, sessionId, agentId } = previous;
+  for (const { type, sessionId: session, item } of events) {
+    if (item.parentToolCallId !== id || item.type === "reasoning") continue;
+    if (item.type === "backgroundTask") {
+      if (item.taskType === "local_agent") {
+        agentId = item.familyId ?? agentId;
+        sessionId = session ?? sessionId;
+      }
+      continue;
+    }
+    if (item.type === "toolCall" && item.tool === "SubagentHandback") {
+      if (typeof item.arguments?.message === "string") report = item.arguments.message;
+      continue;
+    }
+    if (item.type === "agentMessage") {
+      if (item.text) steps.set(item.id, { id: item.id, kind: "message", icon: "MessageSquare", text: item.text, full: null, state: "done" });
+      continue;
+    }
+    const done = type === "item/completed";
+    const label = item.presentation?.label;
+    const verb = (done ? label?.completed : label?.pending) ?? label?.completed ?? item.tool ?? item.type;
+    const what = (item.presentation?.title ?? item.presentation?.detail ?? "").trim();
+    const line = what.split("\n", 1)[0]!;
+    steps.set(item.id, {
+      id: item.id,
+      kind: "step",
+      icon: item.presentation?.icon?.glyph ?? "Wrench",
+      text: `${verb} ${line}`.trim(),
+      full: line === what ? null : `${verb} ${what}`.slice(0, FULL_CAP),
+      state: !done ? "running" : item.status === "failed" || item.status === "error" ? "failed" : "done",
+    });
+  }
+  return { steps: [...steps.values()], report, sessionId, agentId };
+}
+
+/** A finished subagent with no handback reported in its last message; that message moves out of the steps. */
+export function withReport(trace: SubagentTrace, finished: boolean): SubagentTrace {
+  if (trace.report !== null || !finished) return trace;
+  const last = [...trace.steps].reverse().find((step) => step.kind === "message");
+  return last ? { ...trace, report: last.text, steps: trace.steps.filter((step) => step !== last) } : trace;
+}
+
+/** The prompt in a Claude Code transcript's first line (the user message that started the agent). */
+export function promptOfLine(line: string): string | null {
+  try {
+    const content = (JSON.parse(line) as { message?: { content?: unknown } }).message?.content;
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return null;
+    const text = content
+      .map((part: { type?: unknown; text?: unknown }) => (part?.type === "text" && typeof part.text === "string" ? part.text : ""))
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The model of a transcript line written by the assistant; null for any other line. */
+export function modelOfLine(line: string): string | null {
+  if (!line.includes('"assistant"')) return null;
+  try {
+    const entry = JSON.parse(line) as { type?: unknown; message?: { role?: unknown; model?: unknown } };
+    const model = entry.message?.model;
+    return (entry.type === "assistant" || entry.message?.role === "assistant") && typeof model === "string" && model !== "" ? model : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a thread can have a subagent working: its turn runs, or bb counts a background agent. */
+export function subagentsCanRun(thread: { status: string; activity: { backgroundAgents: number } }): boolean {
+  return BUSY.has(thread.status) || thread.activity.backgroundAgents > 0;
+}
+
+/** What to show: a task bb never saw finish counts as running only while its thread can run it. */
+export function shownSubagentState(agent: Subagent, canRun: boolean): SubagentState {
+  return agent.state === "running" && !canRun ? "started" : agent.state;
+}
+
+/** "42s", "14m", "1h 5m". */
+export function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** How long ago, as one short unit for a row's right edge: now, 4m, 3h, 2d, 5w, 1y. */
+export function formatAge(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const d = Math.floor(h / 24);
+  if (d < 7) return `${d}d`;
+  return d < 365 ? `${Math.floor(d / 7)}w` : `${Math.floor(d / 365)}y`;
+}
+
+/** The pill at a row's right edge: elapsed time while running, the local time it began otherwise. */
+export type BadgeTone = "running" | "warning" | "pending" | "error" | "success";
+export interface RowBadge {
+  tone: BadgeTone;
+  label: string;
+}
+/** The fields a row badge reads; bb's PluginSidebarThread satisfies it. */
+export interface BadgeThread {
+  status: string;
+  runtimeStatus: string;
+  indicator: string;
+  hasPendingInteraction: boolean;
+  isUnread: boolean;
+}
+const RUNTIME_BADGES: Record<string, RowBadge> = {
+  "waiting-for-host": { tone: "warning", label: "Waiting for host" },
+  provisioning: { tone: "pending", label: "Provisioning" },
+  pending: { tone: "pending", label: "Queued" },
+  starting: { tone: "pending", label: "Starting" },
+  stopping: { tone: "pending", label: "Stopping" },
+  active: { tone: "running", label: "Running" },
+  error: { tone: "error", label: "Error" },
+};
+
+/** Null for an idle thread already read: its row keeps the activity age. */
+export function rowBadge(thread: BadgeThread): RowBadge | null {
+  // A thread blocked on the user is still "active", so this comes first.
+  if (thread.hasPendingInteraction || thread.indicator === "waiting-for-input") {
+    return { tone: "warning", label: "Waiting for input" };
+  }
+  // An unknown (newer) runtime status reads as the thread's own status.
+  const runtime = RUNTIME_BADGES[thread.runtimeStatus] ?? RUNTIME_BADGES[thread.status];
+  if (runtime) return runtime;
+  if (thread.indicator === "unread-error" || thread.indicator === "queued-failed") {
+    return { tone: "error", label: "Failed" };
+  }
+  return thread.isUnread ? { tone: "success", label: "Finished, not read yet" } : null;
+}
+
+/**
+ * When a thread entered its current badge, from what this page has watched: a change seen
+ * here counts from now. bb stamps latestAttentionAt only when a thread is created, finishes
+ * a turn or fails, so it is the start only for a thread first seen in that state.
+ * shortcut: a thread already running when the page loads counts from its previous turn's
+ * end on a follow-up turn; read a turn-start time instead once bb gives plugins one.
+ */
+export function badgeSince(
+  seen: Map<string, { state: string; at: number }>,
+  thread: { id: string; latestAttentionAt: number },
+  badge: RowBadge | null,
+  now: number,
+): number {
+  const state = badge?.label ?? "";
+  const last = seen.get(thread.id);
+  const at = last?.state === state ? last.at : last ? now : thread.latestAttentionAt;
+  seen.set(thread.id, { state, at });
+  return at;
+}
+
+const CLOCK = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+/** Local time as "Nov 15, 01:09". */
+export const formatClock = (at: number) => CLOCK.format(at);
+
+/** The fold key of a row that has agents under it. */
+export const foldKey = (threadId: string) => `thread:${threadId}`;
+
+/** The fold keys to open so the thread shows, or null when it is not in `nodes`. */
+export function foldPathTo<T extends { id: string }>(nodes: readonly TreeNode<T>[], id: string): string[] | null {
+  for (const node of nodes) {
+    if (node.thread.id === id) return [];
+    const inChild = foldPathTo(node.children, id);
+    if (inChild) return [foldKey(node.thread.id), ...inChild];
+    for (const group of node.workflows) {
+      const inGroup = foldPathTo(group.nodes, id);
+      if (inGroup) return [foldKey(node.thread.id), group.key, ...inGroup];
+    }
+  }
+  return null;
+}
+
+/** A thread event's item, trimmed to the fields repo detection reads. */
+export interface ActivityItem {
+  type: string;
+  path?: string;
+  command?: string;
+  changes?: readonly { path: string }[];
+}
+
+const WRITE_WEIGHT = 5;
+const CD_WEIGHT = 3;
+const MENTION_WEIGHT = 1;
+
+/**
+ * Which folder directly under `root` a thread worked in, for threads started
+ * in a folder that holds many repos. Edits count most, then `cd` into a
+ * folder, then any other path mention; a tie goes to the most recent.
+ * `items` is newest first.
+ * shortcut: only absolute paths count (relative `cd repo` is missed); add cwd
+ * tracking if threads that only use relative paths show the wrong repo.
+ */
+export function inferRepo(items: readonly ActivityItem[], root: string): string | null {
+  const base = root.replace(/\/+$/, "");
+  if (base === "") return null;
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mention = new RegExp(`${escaped}/([^/\\s"'\`;|&)<>]+)`, "g");
+  const cd = new RegExp(`\\bcd\\s+["']?${escaped}/([^/\\s"'\`;|&)<>]+)`, "g");
+  const scores = new Map<string, { score: number; newest: number }>();
+  const add = (segment: string, weight: number, index: number) => {
+    if (segment.startsWith(".") || segment === "node_modules") return;
+    const entry = scores.get(segment) ?? { score: 0, newest: index };
+    entry.score += weight;
+    entry.newest = Math.min(entry.newest, index);
+    scores.set(segment, entry);
+  };
+  const segmentOf = (path: string) =>
+    path.startsWith(`${base}/`) ? path.slice(base.length + 1).split("/")[0] : undefined;
+
+  items.forEach((item, index) => {
+    for (const change of item.changes ?? []) {
+      const segment = segmentOf(change.path);
+      if (segment) add(segment, WRITE_WEIGHT, index);
+    }
+    if (item.path) {
+      const segment = segmentOf(item.path);
+      if (segment) add(segment, MENTION_WEIGHT, index);
+    }
+    if (item.command) {
+      for (const match of item.command.matchAll(cd)) add(match[1]!, CD_WEIGHT - MENTION_WEIGHT, index);
+      for (const match of item.command.matchAll(mention)) add(match[1]!, MENTION_WEIGHT, index);
+    }
+  });
+
+  let best: { segment: string; score: number; newest: number } | null = null;
+  for (const [segment, entry] of scores) {
+    if (
+      best === null ||
+      entry.score > best.score ||
+      (entry.score === best.score && entry.newest < best.newest)
+    ) {
+      best = { segment, ...entry };
+    }
+  }
+  return best?.segment ?? null;
+}
+
+/** The key for a thread's repo lookup: it changes when a turn starts or ends. */
+export function repoKey(thread: { id: string; latestAttentionAt: number; status: string }): string {
+  return `${thread.id}@${thread.latestAttentionAt}:${thread.status}`;
+}
+export function threadIdOfRepoKey(key: string): string {
+  return key.split("@")[0]!;
+}
+
+// `gh pr create` run as a command: at the start, or after a shell separator and optional
+// VAR=value prefixes. A mention inside quotes (a grep, a test fixture) does not count.
+const GH_PR_CREATE = /(?:^|&&|\|\||[;|\n(])\s*(?:\w+=\S+\s+)*gh\s+pr\s+create\b/;
+// gh prints the new PR's link on a line of its own.
+const PR_URL_LINE = /^\s*(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)\s*$/gm;
+
+/** A finished command from a thread's history, trimmed to what PR detection reads. */
+export interface CommandResult {
+  command?: string;
+  aggregatedOutput?: string | null;
+}
+
+/**
+ * The PR links printed by the thread's `gh pr create` commands, oldest first, no repeats.
+ * shortcut: PRs opened another way (GitHub API, MCP tool, web) are missed; read those
+ * tools' results too if threads start creating PRs through them.
+ */
+export function createdPrUrls(results: readonly CommandResult[]): string[] {
+  const urls: string[] = [];
+  for (const result of results) {
+    if (!result.command || !GH_PR_CREATE.test(result.command)) continue;
+    for (const match of result.aggregatedOutput?.matchAll(PR_URL_LINE) ?? []) {
+      if (!urls.includes(match[1]!)) urls.push(match[1]!);
+    }
+  }
+  return urls;
+}
+
+const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g;
+
+/**
+ * The PR links in the user's own messages (a link pasted to ask about or review it, or a
+ * thread started from a PR), oldest first, no repeats. A deep link (/files, #discussion_r…)
+ * counts as its PR.
+ */
+export function linkedPrUrls(texts: readonly string[]): string[] {
+  const urls: string[] = [];
+  for (const text of texts) {
+    for (const [, owner, repo, number] of text.matchAll(PR_LINK)) {
+      const url = `https://github.com/${owner}/${repo}/pull/${number}`;
+      if (!urls.includes(url)) urls.push(url);
+    }
+  }
+  return urls;
+}
+
+export function parsePrUrl(url: string): { owner: string; repo: string; number: number } | null {
+  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/.exec(url);
+  return match ? { owner: match[1]!, repo: match[2]!, number: Number(match[3]) } : null;
+}
+
+/** The fields the GitHub GraphQL lookup in server.ts asks for on each pull request. */
+export interface RawPullRequest {
+  number: number;
+  title: string;
+  url: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  headRefName?: string;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  additions: number;
+  deletions: number;
+  reviewDecision?: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  comments?: { totalCount: number };
+  reviewThreads?: { totalCount: number; nodes: { isResolved: boolean }[] };
+  commits: {
+    nodes: {
+      commit: {
+        statusCheckRollup: {
+          state: string;
+          contexts?: {
+            checkRunCountsByState?: { state: string; count: number }[] | null;
+            statusContextCountsByState?: { state: string; count: number }[] | null;
+          };
+        } | null;
+      };
+    }[];
+  };
+}
+
+const FAILED_CHECKS = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED"]);
+const PENDING_CHECKS = new Set(["IN_PROGRESS", "PENDING", "QUEUED", "WAITING", "EXPECTED"]);
+const REVIEW_STATES: Record<string, string> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes_requested",
+  REVIEW_REQUIRED: "review_required",
+};
+
+const CHECK_STATES: Record<string, string> = {
+  SUCCESS: "passing",
+  FAILURE: "failing",
+  ERROR: "failing",
+  PENDING: "pending",
+  EXPECTED: "pending",
+};
+
+/** GitHub's answer as the badge's shape; `raw` null means GitHub could not be asked. */
+export function toPullRequest(url: string, raw: RawPullRequest | null): PullRequest {
+  if (raw === null) {
+    return { number: parsePrUrl(url)?.number ?? 0, title: url, url, state: "unknown", checks: { state: "unknown" } };
+  }
+  const status = raw.commits.nodes[0]?.commit.statusCheckRollup;
+  const rollup = status?.state;
+  const counts = [...(status?.contexts?.checkRunCountsByState ?? []), ...(status?.contexts?.statusContextCountsByState ?? [])];
+  const sum = (match: (state: string) => boolean) =>
+    counts.reduce((n, c) => (match(c.state) ? n + c.count : n), 0);
+  return {
+    number: raw.number,
+    title: raw.title,
+    url: raw.url,
+    headRefName: raw.headRefName,
+    state: raw.state === "MERGED" ? "merged" : raw.state === "CLOSED" ? "closed" : raw.isDraft ? "draft" : "open",
+    checks: {
+      state: rollup ? (CHECK_STATES[rollup] ?? "unknown") : "no_checks",
+      passedCount: sum((s) => s === "SUCCESS"),
+      failedCount: sum((s) => FAILED_CHECKS.has(s)),
+      pendingCount: sum((s) => PENDING_CHECKS.has(s)),
+    },
+    review: { state: REVIEW_STATES[raw.reviewDecision ?? ""] ?? "none" },
+    comments: {
+      total: (raw.comments?.totalCount ?? 0) + (raw.reviewThreads?.totalCount ?? 0),
+      unresolved: raw.reviewThreads?.nodes.filter((thread) => !thread.isResolved).length ?? 0,
+    },
+    mergeability: { state: raw.mergeable === "CONFLICTING" ? "conflicts" : "mergeable" },
+    additions: raw.additions,
+    deletions: raw.deletions,
+  };
+}
+
+/** What a row says about its pull requests beyond their state; only open and draft PRs count. */
+export interface PrSignals {
+  /** The worst check state among them. */
+  checks: "failing" | "pending" | "passing" | null;
+  failed: number;
+  comments: number;
+  unresolved: number;
+  conflicts: boolean;
+  review: "changes_requested" | "approved" | null;
+  /**
+   * The one thing the row's PR icon adds: "blocked" for failing checks, conflicts or
+   * requested changes; "pending" for open review threads or running checks.
+   */
+  attention: "blocked" | "pending" | null;
+}
+export function prSignals(prs: readonly PullRequest[]): PrSignals {
+  const live = prs.filter((pr) => pr.state === "open" || pr.state === "draft");
+  const any = (state: string) => live.some((pr) => pr.checks.state === state);
+  const total = (of: (pr: PullRequest) => number) => live.reduce((n, pr) => n + of(pr), 0);
+  const signals = {
+    checks: any("failing") ? "failing" : any("pending") ? "pending" : any("passing") ? "passing" : null,
+    failed: total((pr) => pr.checks.failedCount ?? 0),
+    comments: total((pr) => pr.comments?.total ?? 0),
+    unresolved: total((pr) => pr.comments?.unresolved ?? 0),
+    conflicts: live.some((pr) => pr.mergeability?.state === "conflicts"),
+    review: live.some((pr) => pr.review?.state === "changes_requested")
+      ? "changes_requested"
+      : live.length > 0 && live.every((pr) => pr.review?.state === "approved")
+        ? "approved"
+        : null,
+  } as const;
+  return {
+    ...signals,
+    attention:
+      signals.checks === "failing" || signals.conflicts || signals.review === "changes_requested"
+        ? "blocked"
+        : signals.unresolved > 0 || signals.checks === "pending"
+          ? "pending"
+          : null,
+  };
+}
+
+/** The key for one PR's own lookup; `tick` changes on a timer so its state refreshes. */
+export const prDetailKey = (url: string, tick: number) => `${url}~${tick}`;
+
+/**
+ * The key for a thread's PR lookup: the part before "~" changes when a turn starts or
+ * ends (the history is re-read); `tick` changes on a timer so states refresh.
+ */
+export function prsKey(thread: { id: string; latestAttentionAt: number; status: string }, tick: number): string {
+  return `${repoKey(thread)}~${tick}`;
+}
+export function scanKeyOfPrsKey(key: string): string {
+  return key.split("~")[0]!;
+}
