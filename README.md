@@ -22,8 +22,7 @@ A replacement for bb's sidebar thread list.
   (blue spinner, 3m), or the local time the state began (Nov 15, 01:09) for
   waiting for input or host (amber), queued, provisioning, starting or
   stopping (gray clock), error or failed (red) and finished but unread
-  (green dot). A thread already running when the page loads counts from
-  its last attention, which on a follow-up turn is the previous turn's end. An
+  (green dot). Run time counts from the turn's start, also after a reload. An
   idle thread already read shows how long ago it was last active (4m, 3h, 2d,
   5w) instead. Hovering the row swaps these for its actions menu. The open thread is outlined with a
   glowing accent bar on its left edge.

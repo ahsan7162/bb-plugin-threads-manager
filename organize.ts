@@ -524,21 +524,19 @@ export function rowBadge(thread: BadgeThread): RowBadge | null {
 }
 
 /**
- * When a thread entered its current badge, from what this page has watched: a change seen
- * here counts from now. bb stamps latestAttentionAt only when a thread is created, finishes
- * a turn or fails, so it is the start only for a thread first seen in that state.
- * shortcut: a thread already running when the page loads counts from its previous turn's
- * end on a follow-up turn; read a turn-start time instead once bb gives plugins one.
+ * When a thread entered its current badge: a change seen here counts from now, and a thread
+ * first seen in a state counts from its last status change (a turn's start while running).
+ * Waiting for input is not a status change, so one first seen waiting counts from its turn's start.
  */
 export function badgeSince(
   seen: Map<string, { state: string; at: number }>,
-  thread: { id: string; latestAttentionAt: number },
+  thread: { id: string; experimental_statusChangedAt: number },
   badge: RowBadge | null,
   now: number,
 ): number {
   const state = badge?.label ?? "";
   const last = seen.get(thread.id);
-  const at = last?.state === state ? last.at : last ? now : thread.latestAttentionAt;
+  const at = last?.state === state ? last.at : last ? now : thread.experimental_statusChangedAt;
   seen.set(thread.id, { state, at });
   return at;
 }

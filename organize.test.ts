@@ -85,9 +85,9 @@ test("rowBadge: needs you, host, then runtime, then unread", () => {
   assert.equal(label({}), null);
 });
 
-test("badgeSince: first sight uses last attention, a change seen here uses now", () => {
+test("badgeSince: first sight uses the last status change, a change seen here uses now", () => {
   const seen = new Map<string, { state: string; at: number }>();
-  const t = { id: "t", latestAttentionAt: 100 };
+  const t = { id: "t", experimental_statusChangedAt: 100 };
   const running = { tone: "running" as const, label: "Running" };
   assert.equal(badgeSince(seen, t, running, 500), 100);
   assert.equal(badgeSince(seen, t, running, 900), 100);

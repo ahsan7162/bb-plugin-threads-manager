@@ -551,6 +551,7 @@ export default async function plugin(bb: BbPluginApi) {
         const threads = await bb.sdk.threads.list({
           threadIds: threadIds.slice(i, i + 200),
           includeHidden: true,
+          limit: 200,
         });
         for (const thread of threads) roots.set(thread.id, thread.environmentPath ?? null);
       }

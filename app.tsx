@@ -19,7 +19,6 @@ import {
   useSidebarThreadRowStatus,
   type PluginSidebarSection,
   type PluginSidebarThread,
-  type PluginThreadActionTarget,
   type PluginThreadActionsInlineItem,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
@@ -185,22 +184,6 @@ const needsRepo = (thread: PluginSidebarThread) =>
  */
 const prEnvironmentId = (thread: PluginSidebarThread) =>
   thread.environment?.isWorktree && thread.environment.branchName ? thread.environment.id : null;
-
-function toTarget(thread: PluginSidebarThread): PluginThreadActionTarget {
-  return {
-    id: thread.id,
-    projectId: thread.projectId,
-    parentThreadId: thread.parentThreadId,
-    archivedAt: thread.archivedAt,
-    pinnedAt: thread.pinnedAt,
-    sectionId: thread.sectionId,
-    isUnread: thread.isUnread,
-    status: thread.status,
-    environment: thread.environment?.id
-      ? { id: thread.environment.id, path: thread.environment.path }
-      : null,
-  };
-}
 
 interface ListContext {
   activeThreadId: string | null;
@@ -900,7 +883,6 @@ function Row({
   const since = badgeSince(BADGE_SINCE, thread, badge, context.now);
   const split = useSidebarThreadSplit(thread.id);
   const [renaming, setRenaming] = useState(false);
-  const target = toTarget(thread);
   const prs = context.prsOf(thread);
   const ownSubtitle = context.subtitleOf(thread);
   // Under a parent the line names the kind; the place shows only where it differs.
@@ -934,7 +916,7 @@ function Row({
   const requestRename = () => setRenaming(true);
 
   return (
-    <ThreadActionsContextMenu thread={target} inline={inline} requestRename={requestRename} disabled={renaming}>
+    <ThreadActionsContextMenu thread={thread} inline={inline} requestRename={requestRename} disabled={renaming}>
       <div
         className={cn(
           "group/row relative flex items-start gap-2.5 rounded-lg border px-2 transition-colors duration-150 ease-out",
@@ -1017,7 +999,7 @@ function Row({
           ) : null}
         </div>
         <ThreadActionsMenu
-          thread={target}
+          thread={thread}
           inline={inline}
           requestRename={requestRename}
           align="end"

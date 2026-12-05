@@ -78,7 +78,7 @@ export const openSubagentAction: PluginThreadActionRegistration<{ activeThreadId
     useStoreVersion();
     return { activeThreadId: useBbContext().threadId };
   },
-  item: ({ thread, data, experimental_panel }) => {
+  item: ({ thread, data, panel }) => {
     const agents = subagentsByThread.get(thread.id) ?? [];
     if (agents.length === 0 || data.activeThreadId !== thread.id) return null;
     return {
@@ -87,7 +87,7 @@ export const openSubagentAction: PluginThreadActionRegistration<{ activeThreadId
       choices: { items: [...agents].reverse().map((a) => ({ id: a.id, label: a.label })) },
       run: ({ value }) => {
         const agent = agents.find((a) => a.id === value);
-        if (agent) experimental_panel.openTab({ tab: SUBAGENT_TAB, params: { subagentId: agent.id }, title: agent.label });
+        if (agent) panel.openTab({ tab: SUBAGENT_TAB, params: { subagentId: agent.id }, title: agent.label });
       },
     };
   },
