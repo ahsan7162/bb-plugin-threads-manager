@@ -77,5 +77,9 @@
     "subagents",
     "agents",
     "organize"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ahsan7162/bb-plugin-threads-manager.git"
+  }
 }
