@@ -13,7 +13,8 @@ Replaces bb's sidebar thread list. Each thread gets an avatar that moves with it
 - **A time on every row:** run time while a thread works; the local time a thread started waiting for input or for its machine; queued, starting, provisioning or stopping; error; or finished and not read yet. Idle threads you have read show how long ago they were active.
 - **Where it runs:** the project, or for a thread started in a folder of many repos, the repo the agent worked in.
 - **Pull requests:** the PR on a worktree thread's branch, the PRs the thread opened with `gh pr create`, and the PRs you linked in your messages. The row says where the PR stands, such as "3 checks failing" or "Waiting for review". Hover for its way to a merge: checks, review, comments and conflicts, and the lines changed.
-- **Agents:** spawned threads, forks and workflow agents sit under the thread that started them, folded behind a row of beads coloured by state. Claude Code subagents are listed too, with steps and run time; click one to open its prompt, steps and report.
+- **Agents:** spawned threads, forks and workflow agents sit under the thread that started them, folded behind a row of beads coloured by state. Claude Code subagents are listed too, with steps and run time.
+- **Subagent pages:** click a subagent for its report, its prompt and a timeline of what it did in plain words, with the diffs of its edits, the images it looked at, the output of its commands, what its tools answered and a chart of how long every step took. Show only the shell commands, code changes, images or failures, find a word in the steps, and watch it live while it runs.
 
 ## Requirements
 

@@ -102,20 +102,49 @@ A replacement for bb's sidebar thread list.
   bb lists them nowhere. They sit under that thread with the agents it started
   and count toward the same beads. Each row has its label, state (running, done,
   failed or stopped), steps and run time.
-- **Subagent page:** clicking a subagent row (or Enter on it) opens its page in
-  the main area, at `/plugins/threads-manager/subagent/<thread>/<subagent>`,
-  with the thread list still beside it. The page shows the label, state, step
-  count, run time and a link to its thread. Below that come the prompt it got,
-  its final report once it finishes, then its steps in order, one line each as
-  bb's timeline names them ("Ran command …", "Edited file …", "Read file …"),
-  with its own messages in between. While it runs the page reads again every 5
-  seconds. To see one beside its thread's chat instead, use **Open subagent**
-  in the open thread's menu, which opens it in a side-panel tab. Registering
-  the page adds a Subagent icon to the navigation rail. Steps, messages and the
-  report come from the thread's history. The prompt is not in it: `server.ts`
-  reads it, read-only, from the first line of Claude Code's transcript under
-  `~/.claude/projects/`, so it is missing for a thread that ran on another
-  machine.
+- **Subagent page:** clicking a subagent row (or Enter on it) opens its page
+  in the main area, at
+  `/plugins/threads-manager/subagent/<thread>/<subagent>`, with the thread
+  list still beside it. On top is a card with its avatar in the colour of its
+  state, run time, step count, model and a link to its thread; while it runs,
+  also what it does now. Under that is a strip with one bar per step, coloured
+  by kind (shell commands, code changes, files read, images, tool calls,
+  failures) and as tall as the step took. Point at a bar to read it, click it
+  to go to that step, or click a kind to see only those. Then come its
+  **Report** (shown first once there is one), its **Steps** and its
+  **Prompt**. While it runs the page reads again every 5 seconds, and a report
+  that comes in marks its tab with a dot instead of moving you. To see one
+  beside its thread's chat instead, open **Subagents** from the panel's **+**
+  menu, or use **Open subagent** in the open thread's menu, which opens it in
+  a side-panel tab. Registering the page adds a Subagent icon to the
+  navigation rail. Steps, messages and the report come from the thread's
+  history. The prompt is not in it: `server.ts` reads it, read-only, from the
+  first line of Claude Code's transcript under `~/.claude/projects/`, so it is
+  missing for a thread that ran on another machine.
+- **Subagent steps:** they read as a timeline. Each message the subagent wrote
+  opens a stretch, with the steps it then took and their times. The bar on top
+  stays in view: pick one or more kinds (shell commands, code changes, files
+  read, images, tool calls, messages), narrow them to the ones that failed or
+  took over 10 seconds, or find a word. The strip dims what is filtered out. A
+  command is named by what the subagent said it was for, with the command
+  small under it (without a leading `cd … &&`). Click any long step for the
+  whole of it (up to 2,000 characters). A stretch of more than seven steps
+  opens folded to its last five.
+
+  An edit shows its diff and an image it looked at shows as a thumbnail (click
+  it to enlarge). Each is read on its own once it stays on screen, so folded
+  and filtered-out steps cost nothing. Images are read from the thread's
+  machine as they are now: one saved again after the subagent looked at it
+  says "Changed since", and a deleted one can't be shown. Claude Code's edits
+  don't record where in the file they were, so only new files have line
+  numbers.
+
+  Click a command to read it with one part per line, coloured as code, and
+  what it printed (the last 20,000 characters); one that failed is already
+  open, at the end of its output, with its exit code. A tool call opens the
+  same way, to what it was given and what it answered. What a command was for
+  comes from the same transcript as the prompt, so on another machine only the
+  command shows.
 - **How subagent state works:** state comes from the task Claude Code opens
   for every subagent, not from the Agent call, which ends as soon as a
   background agent is launched. A
