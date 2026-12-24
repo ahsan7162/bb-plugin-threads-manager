@@ -16,7 +16,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
 import { formatDuration, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
-import { ProviderBadge } from "./provider-badge";
+import { AgentCard } from "./hover-card";
+import { ProviderLogo, type StatusLook } from "./orb";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
@@ -30,12 +31,11 @@ export const SUBAGENT_PAGE = "subagent";
 export const subagentHref = (threadId: string, subagentId: string) =>
   `/plugins/threads-manager/${SUBAGENT_PAGE}/${encodeURIComponent(threadId)}/${encodeURIComponent(subagentId)}`;
 
-type StatusLook = { icon: string; className: string; label: string };
 export const SUBAGENT_LOOKS: Record<SubagentState, StatusLook> = {
-  running: { icon: "Spinner", className: "animate-spin text-sky-500", label: "Subagent running" },
-  done: { icon: "CircleCheck", className: "text-success-foreground/70", label: "Subagent finished" },
-  failed: { icon: "CircleX", className: "text-destructive-text", label: "Subagent failed or stopped" },
-  started: { icon: "Clock", className: "text-muted-foreground", label: "Subagent started; bb has no newer state" },
+  running: { icon: "Spinner", className: "animate-spin text-sky-500", label: "Subagent running", ring: "orbit" },
+  done: { icon: "CircleCheck", className: "text-success-foreground/70", label: "Subagent finished", mark: "Check" },
+  failed: { icon: "CircleX", className: "text-destructive-text", label: "Subagent failed or stopped", ring: "broken", mark: "X" },
+  started: { icon: "Clock", className: "text-muted-foreground", label: "Subagent started; bb has no newer state", ring: "dots" },
 };
 
 /** Claude Code is the provider whose Agent tool runs subagents inside a thread. */
@@ -202,7 +202,18 @@ function SubagentView({ threadId, subagentId, visible }: { threadId: string; sub
           <h2 className="text-[15px] leading-6 font-medium text-foreground">{agent.label}</h2>
         </div>
         <p className="flex flex-wrap items-center gap-x-1 pl-6 text-xs text-muted-foreground">
-          {thread ? <ProviderBadge providerId={thread.providerId} threadId={threadId} subagentId={subagentId} /> : null}
+          {thread ? (
+            <AgentCard
+              providerId={thread.providerId}
+              threadId={threadId}
+              subagentId={subagentId}
+              trigger={
+                <span tabIndex={0} role="img" aria-label="Runs on Claude Code" className="flex size-4 shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <ProviderLogo providerId={thread.providerId} />
+                </span>
+              }
+            />
+          ) : null}
           <span>{look.label}</span>
           <span aria-hidden>·</span>
           <span>
