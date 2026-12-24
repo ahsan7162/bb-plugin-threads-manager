@@ -16,12 +16,12 @@ import {
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
-import { formatAge, formatTook, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
+import { ALL_STEPS, formatAge, formatTook, isFiltering, matchesStep, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
 import { Aura, ModelFacts, NowLine, rise } from "./hover-card";
 import { Elapsed } from "./live-step";
 import { GLOW, ORB_ENTER, ROW_ENTER, SPRING, staggerOf, useListMotion } from "./motion";
 import { Orb, textColourOf, type StatusLook } from "./orb";
-import { Activity, StepList } from "./subagent-steps";
+import { Activity, StepFilters, StepList } from "./subagent-steps";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
@@ -123,7 +123,7 @@ export function SubagentPage({ subPath }: { subPath: string }) {
     <div className="h-full overflow-auto p-4 md:p-6">
       <div className="mx-auto w-full max-w-3xl">
         {ids.length === 2 && /^thr_[A-Za-z0-9]+$/.test(threadId!) && /^[A-Za-z0-9_-]{1,100}$/.test(subagentId!) ? (
-          // Keyed, so the next subagent starts on its own report.
+          // Keyed, so the next subagent starts on its own report and filters.
           <SubagentView key={subagentId} threadId={threadId!} subagentId={subagentId!} visible />
         ) : (
           <Nothing title="No subagent picked" text="Open one from its thread in the thread list." />
@@ -297,6 +297,7 @@ function SubagentDetail({
   // Chosen once: a report that comes while you read the steps marks its tab and leaves you there.
   const [part, setPart] = useState<Part>(report ? "report" : "steps");
   const [reportSeen, setReportSeen] = useState(report !== null);
+  const [filter, setFilter] = useState(ALL_STEPS);
   const [target, setTarget] = useState<{ id: string } | null>(null);
   // Its thread can go quiet before the end is read, so it may pass through "started" on the way to done.
   const seenRunning = useRef(false);
@@ -307,7 +308,7 @@ function SubagentDetail({
   }, [agent.state, running]);
   const parts = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  // Deep in one part, the next one still opens at its start.
+  // Deep in one part or list, the next one still opens at its start.
   const toStart = () => {
     const [list, bar] = [panel.current!, parts.current!];
     if (list.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom) return;
@@ -375,7 +376,13 @@ function SubagentDetail({
         <div style={rise(2).style} className={cn("relative border-t border-border px-4 py-4 empty:hidden @lg:px-6", rise(2).className)}>
           <Activity
             steps={steps}
+            filter={filter}
+            onFilter={(next) => {
+              setFilter(next);
+              show("steps");
+            }}
             onPick={(step) => {
+              if (!matchesStep(step, filter)) setFilter(ALL_STEPS);
               setPart("steps");
               setTarget({ id: step.id });
             }}
@@ -423,6 +430,19 @@ function SubagentDetail({
             </button>
           ))}
         </div>
+        {part === "steps" && steps.length > 0 ? (
+          <div className="relative mt-2">
+            <StepFilters
+              steps={steps}
+              filter={filter}
+              onFilter={(next) => {
+                toStart();
+                setFilter(next);
+                setTarget(null);
+              }}
+            />
+          </div>
+        ) : null}
       </div>
       <div
         key={part}
@@ -433,8 +453,10 @@ function SubagentDetail({
         className="animate-[tl-rise_320ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none"
       >
         {part === "steps" ? (
-          steps.length > 0 ? (
-            <StepList steps={steps} target={target} />
+          steps.length > 0 && !steps.some((step) => matchesStep(step, filter)) ? (
+            <Nothing title="No steps match" text="Pick fewer filters, or try another word." />
+          ) : steps.length > 0 ? (
+            <StepList key={String(isFiltering(filter))} steps={steps} filter={filter} target={target} />
           ) : (
             <Nothing title={running ? "No steps yet" : "No steps"} text={running ? "The first one shows here in a moment." : "bb has none stored for this subagent."} />
           )

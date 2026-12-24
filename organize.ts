@@ -650,6 +650,28 @@ export function chaptersOf(steps: readonly SubagentStep[]): StepChapter[] {
   return chapters;
 }
 
+/** Which of a subagent's steps to show. No `kinds` is every kind; the rest narrows those. */
+export interface StepFilter {
+  kinds: readonly StepKind[];
+  failed: boolean;
+  slow: boolean;
+  query: string;
+}
+export const ALL_STEPS: StepFilter = { kinds: [], failed: false, slow: false, query: "" };
+/** About one step in ten takes longer. */
+export const SLOW_MS = 10_000;
+export function isFiltering({ kinds, failed, slow, query }: StepFilter): boolean {
+  return kinds.length > 0 || failed || slow || query.trim() !== "";
+}
+export function matchesStep(step: SubagentStep, { kinds, failed, slow, query }: StepFilter): boolean {
+  return (
+    (kinds.length === 0 || kinds.includes(step.kind)) &&
+    (!failed || step.state === "failed") &&
+    (!slow || (step.ms ?? 0) >= SLOW_MS) &&
+    matchesQuery(queryTokens(query), [step.verb, step.text, step.full])
+  );
+}
+
 /** The prompt in a Claude Code transcript's first line (the user message that started the agent). */
 export function promptOfLine(line: string): string | null {
   try {

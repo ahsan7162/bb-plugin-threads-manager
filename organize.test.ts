@@ -25,6 +25,9 @@ import {
   matchesQuery,
   modelOfLine,
   nextAttention,
+  ALL_STEPS,
+  isFiltering,
+  matchesStep,
   parsePrUrl,
   promptOfLine,
   queryTokens,
@@ -44,6 +47,7 @@ import {
   type AgentThread,
   type ListThread,
   type RawPullRequest,
+  type StepFilter,
   type StepKind,
   type SubagentStep,
   type SubagentEvent,
@@ -550,6 +554,22 @@ test("steps become chapters: each message opens one, and steps before the first 
   assert.deepEqual(shape([]), []);
   assert.deepEqual(shape([step("a"), step("b")]), [[null, "ab"]]);
   assert.deepEqual(shape([step("a"), step("M", "message"), step("N", "message"), step("b"), step("c")]), [[null, "a"], ["M", ""], ["N", "bc"]]);
+});
+
+test("steps are filtered by any of the kinds picked, then narrowed by failed, slow and words", () => {
+  const step = (id: string, over: Partial<SubagentStep>): SubagentStep => ({ id, kind: "command", icon: "", verb: "Ran command", text: "", full: null, state: "done", startedAt: 0, ms: 5, lines: null, seq: 0, ...over });
+  const steps = [
+    step("a", { text: "npm test", full: "Run the card tests", ms: 12_000 }),
+    step("b", { text: "ls", state: "failed" }),
+    step("c", { kind: "edit", text: "card.ts", full: "/work/src/card.ts" }),
+    step("d", { kind: "message", text: "The card is done", ms: null }),
+  ];
+  const shown = (over: Partial<StepFilter>) => steps.filter((s) => matchesStep(s, { ...ALL_STEPS, ...over })).map((s) => s.id).join("");
+  assert.deepEqual(
+    [{}, { kinds: ["edit", "message"] }, { failed: true }, { kinds: ["edit"], failed: true }, { slow: true }, { query: "CARD" }, { query: "src card" }, { kinds: ["command"], query: "card" }].map((f) => shown(f as Partial<StepFilter>)),
+    ["abcd", "cd", "b", "", "a", "acd", "c", "a"],
+  );
+  assert.deepEqual([isFiltering(ALL_STEPS), isFiltering({ ...ALL_STEPS, query: "  " }), isFiltering({ ...ALL_STEPS, slow: true })], [false, false, true]);
 });
 
 test("a step's or a watched run's time goes down to the second", () => {

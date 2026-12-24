@@ -2,7 +2,7 @@
 // chapters, each opened by something the subagent said.
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
-import { chaptersOf, formatTook, type StepChapter, type StepKind, type SubagentStep } from "./organize";
+import { ALL_STEPS, chaptersOf, formatTook, isFiltering, matchesStep, type StepChapter, type StepFilter, type StepKind, type SubagentStep } from "./organize";
 import { Elapsed } from "./live-step";
 import { rise } from "./hover-card";
 import { SPRING } from "./motion";
@@ -11,29 +11,48 @@ import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
 /** Checked in this order for contrast and colour blindness, on light and on dark. Red is only for failures, so no orange. */
-const COLOURS: Record<StepKind | "failed", string> = {
-  command: "text-blue-600 dark:text-blue-500",
-  edit: "text-violet-600 dark:text-violet-500",
-  read: "text-teal-600",
-  image: "text-lime-600",
-  tool: "text-pink-600 dark:text-pink-500",
-  message: "text-muted-foreground",
-  failed: "text-destructive-text",
+const LOOKS: Record<StepKind | "failed" | "slow", { one: string; many: string; icon: string; colour: string }> = {
+  command: { one: "shell command", many: "shell commands", icon: "Terminal", colour: "text-blue-600 dark:text-blue-500" },
+  edit: { one: "code change", many: "code changes", icon: "EditFile", colour: "text-violet-600 dark:text-violet-500" },
+  read: { one: "file read", many: "files read", icon: "FileText", colour: "text-teal-600" },
+  image: { one: "image", many: "images", icon: "Eye", colour: "text-lime-600" },
+  tool: { one: "tool call", many: "tool calls", icon: "Toolbox", colour: "text-pink-600 dark:text-pink-500" },
+  message: { one: "message", many: "messages", icon: "MessageSquare", colour: "text-muted-foreground" },
+  failed: { one: "failed", many: "failed", icon: "CircleX", colour: "text-destructive-text" },
+  slow: { one: "over 10s", many: "over 10s", icon: "Clock", colour: "text-muted-foreground" },
 };
-const colourOf = (step: SubagentStep) => COLOURS[step.state === "failed" ? "failed" : step.kind];
+const KINDS: readonly StepKind[] = ["command", "edit", "read", "image", "tool", "message"];
+const colourOf = (step: SubagentStep) => LOOKS[step.state === "failed" ? "failed" : step.kind].colour;
+
+const countOf = (steps: readonly SubagentStep[], filter: StepFilter) => steps.filter((step) => matchesStep(step, filter)).length;
+/** The filters these steps have a use for, each with how many it would show now and the filter a click on it gives. */
+function optionsOf(steps: readonly SubagentStep[], filter: StepFilter) {
+  const { kinds, failed, slow } = filter;
+  return [
+    ...KINDS.map((id) => ({ id, on: kinds.includes(id), only: { kinds: [id] }, next: { kinds: kinds.includes(id) ? kinds.filter((kind) => kind !== id) : [...kinds, id] } })),
+    { id: "failed" as const, on: failed, only: { failed: true }, next: { failed: !failed } },
+    { id: "slow" as const, on: slow, only: { slow: true }, next: { slow: !slow } },
+  ]
+    .filter(({ only }) => countOf(steps, { ...ALL_STEPS, ...only }) > 0)
+    .map(({ id, on, only, next }) => ({ id, on, n: countOf(steps, { ...filter, ...only }), next: { ...filter, ...next } }));
+}
 
 /** Percent of the strip, on a log scale up to a minute: most steps take under a second, a few take many. */
 const barHeight = (ms: number) => 14 + 86 * Math.min(1, Math.log10(1 + ms / 100) / Math.log10(601));
 
 /**
- * A bar per step, coloured by what it is and as tall as it took. The bars are for the pointer
- * only: the step list says the same in words.
+ * A bar per step, coloured by what it is and as tall as it took, and under it the kinds as chips
+ * that filter. The bars are for the pointer only: the step list says the same in words.
  */
 export function Activity({
   steps,
+  filter,
+  onFilter,
   onPick,
 }: {
   steps: readonly SubagentStep[];
+  filter: StepFilter;
+  onFilter: (filter: StepFilter) => void;
   onPick: (step: SubagentStep) => void;
 }) {
   const bars = steps.filter((step) => step.kind !== "message");
@@ -64,7 +83,7 @@ export function Activity({
                 "min-w-0 flex-1 origin-bottom transition-[opacity,scale,height] duration-250",
                 SPRING,
                 colourOf(step),
-                at !== null && at !== i && "opacity-45",
+                !matchesStep(step, filter) ? "opacity-15" : at !== null && at !== i && "opacity-45",
                 at === i && "scale-y-112",
               )}
             >
@@ -90,23 +109,129 @@ export function Activity({
           )}
         </p>
       </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show only">
+        {optionsOf(bars, filter)
+          .filter(({ id }) => id !== "slow")
+          .map(({ id, on, n, next }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => onFilter(next)}
+              className={cn(
+                "group/chip relative flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs leading-4 font-medium whitespace-nowrap transition-[opacity,scale] duration-200 hover:scale-105 active:scale-92 motion-reduce:transition-none",
+                SPRING,
+                n === 0 && !on && "opacity-45",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn("absolute inset-0 rounded-full bg-current transition-opacity duration-150", LOOKS[id].colour, on ? "opacity-25" : "opacity-10 group-hover/chip:opacity-20")}
+              />
+              {on ? <span aria-hidden className={cn("absolute inset-0 rounded-full border-[1.5px] border-current", LOOKS[id].colour)} /> : null}
+              <Icon
+                key={String(on)}
+                name={on ? "Check" : LOOKS[id].icon}
+                fallback="Wrench"
+                className={cn("relative size-3.5", LOOKS[id].colour, on && "animate-[tl-pop_320ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none")}
+                aria-hidden
+              />
+              <span className="relative tabular-nums">{n}</span>
+              <span className="relative">{n === 1 ? LOOKS[id].one : LOOKS[id].many}</span>
+            </button>
+          ))}
+      </div>
     </div>
   );
 }
 
-/** `target`: the step to show, picked on the strip; a new object each time, so the same one can be picked again. */
+/** What to show of the steps: kinds, as many as you like, then only the failed or slow ones, or the ones with some words. */
+export function StepFilters({ steps, filter, onFilter }: { steps: readonly SubagentStep[]; filter: StepFilter; onFilter: (filter: StepFilter) => void }) {
+  const field = useRef<HTMLInputElement>(null);
+  const { query } = filter;
+  const filtering = isFiltering(filter);
+  return (
+    <div className="flex flex-col gap-2" role="search" aria-label="Filter steps">
+      <div className="relative">
+        <Icon name="Search" className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        <input
+          ref={field}
+          type="text"
+          role="searchbox"
+          aria-label="Find in steps"
+          placeholder="Find a command, file or word"
+          value={query}
+          onChange={(event) => onFilter({ ...filter, query: event.target.value })}
+          onKeyDown={(event) => event.key === "Escape" && query && onFilter({ ...filter, query: "" })}
+          className="h-9 w-full rounded-xl border border-border bg-state-hover/40 pr-36 pl-9 text-[13px] outline-none transition-[border-color,background-color,box-shadow] duration-150 ease-out placeholder:text-muted-foreground hover:bg-state-hover/70 focus:border-primary/60 focus:bg-background focus:shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)] pointer-coarse:text-base"
+        />
+        <span className="absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+          <span role="status">{filtering ? `${countOf(steps, filter)} of ${steps.length}` : null}</span>
+          {filtering ? (
+            <button
+              type="button"
+              onClick={() => {
+                onFilter(ALL_STEPS);
+                field.current?.focus();
+              }}
+              className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 font-medium text-foreground transition-[background-color,scale] duration-150 animate-in fade-in zoom-in-75 hover:bg-state-hover active:scale-95 motion-reduce:animate-none"
+            >
+              <Icon name="X" className="size-3" aria-hidden />
+              Clear
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {/* One line to swipe when narrow, so the bar stays low over the steps. */}
+      <div className="-mx-1 -my-1 flex gap-1 overflow-x-auto px-1 py-1 [scrollbar-width:none] @lg:flex-wrap @lg:overflow-visible" role="group" aria-label="Show only">
+        {optionsOf(steps, filter).map(({ id, on, n, next }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onFilter(next)}
+            className={cn(
+              "group/dot flex shrink-0 cursor-pointer items-center gap-2 rounded-full px-2.5 py-1 text-xs leading-4 whitespace-nowrap text-muted-foreground transition-[background-color,color,opacity,scale] duration-150 hover:bg-state-hover hover:text-foreground active:scale-95 motion-reduce:transition-none",
+              on && "bg-state-active text-foreground hover:bg-state-active",
+              n === 0 && !on && "opacity-45",
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "size-2 rounded-full bg-current transition-[scale,box-shadow] duration-250 group-hover/dot:scale-140 motion-reduce:transition-none",
+                SPRING,
+                LOOKS[id].colour,
+                on && "scale-125 shadow-[0_0_0_3px_color-mix(in_oklab,currentColor_28%,transparent)]",
+              )}
+            />
+            <span className="inline-block first-letter:uppercase">{LOOKS[id].many}</span>
+            <span className="tabular-nums opacity-70">{n}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Mount it anew when filtering starts or stops. `target`: the step to show, picked on the strip; a new object each time, so the same one can be picked again. */
 export function StepList({
   steps,
+  filter,
   target,
 }: {
   steps: readonly SubagentStep[];
+  filter: StepFilter;
   target: { id: string } | null;
 }) {
-  const chapters = chaptersOf(steps);
+  // Filtered inside its chapter, or a step would move under a message that was not said before it.
+  const chapters = chaptersOf(steps)
+    .map(({ id, message, steps: own }) => ({ id, message: message && matchesStep(message, filter) ? message : null, steps: own.filter((step) => matchesStep(step, filter)) }))
+    .filter((chapter) => chapter.message !== null || chapter.steps.length > 0);
   return (
     <ol className="flex flex-col">
       {chapters.map((chapter, i) => (
-        <Chapter key={chapter.id} chapter={chapter} target={target} index={i} last={i === chapters.length - 1} />
+        <Chapter key={chapter.id} chapter={chapter} whole={isFiltering(filter)} target={target} index={i} last={i === chapters.length - 1} />
       ))}
     </ol>
   );
@@ -118,11 +243,13 @@ const MAX_BEADS = 14;
 
 function Chapter({
   chapter: { message, steps },
+  whole,
   target,
   index,
   last,
 }: {
   chapter: StepChapter;
+  whole: boolean;
   target: { id: string } | null;
   index: number;
   last: boolean;
@@ -137,7 +264,7 @@ function Chapter({
   }
   // Set once, so a run you watch adds rows and never takes away one you are reading. Folding one or
   // two would only trade them for the button.
-  const [fold] = useState(steps.length <= TAIL + 2 ? 0 : steps.length - TAIL);
+  const [fold] = useState(whole || steps.length <= TAIL + 2 ? 0 : steps.length - TAIL);
   const early = steps.slice(0, fold);
   const arrive = rise(Math.min(index, 8));
   return (
