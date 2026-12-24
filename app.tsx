@@ -3,6 +3,7 @@
 // is snoozed. The peek card, dragging, snoozing and the list's motion have files of their own.
 import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ThreadTitle,
   definePluginApp,
@@ -650,13 +651,13 @@ function OrganizerList({
         ref={glow}
         aria-hidden
         style={{ opacity: 0 }}
-        className="pointer-events-none absolute top-0 left-0 rounded-lg bg-state-hover transition-[transform,width,height,opacity] duration-150 ease-out motion-reduce:transition-none"
+        className="pointer-events-none absolute top-0 left-0 rounded-xl bg-state-hover bg-[radial-gradient(110px_circle_at_var(--x,50%)_var(--y,50%),color-mix(in_oklab,var(--primary)_13%,transparent),transparent)] transition-[transform,width,height,opacity] duration-280 ease-[cubic-bezier(0.3,1.35,0.5,1)] motion-reduce:transition-none"
       />
       <div className="sticky top-0 z-20 -mx-2 flex flex-col gap-2.5 bg-sidebar px-2 pt-1 pb-2">
         <SearchField field={searchField} count={looked.length} onSearch={(text) => startTransition(() => setQuery(text))} onOpen={openFirst} />
-        <div className="flex flex-wrap items-center gap-1 px-1">
+        <div className="flex items-center gap-1.5 px-1">
           <div
-            className="relative grid min-w-36 flex-1 grid-cols-3 rounded-lg border border-border bg-state-hover/50 p-0.5 text-xs"
+            className="relative grid min-w-0 flex-1 grid-cols-3 rounded-xl border border-border bg-state-hover/50 p-0.5 text-xs @max-[14rem]/list:text-[11px]"
             role="radiogroup"
             aria-label="Group threads by"
           >
@@ -664,7 +665,7 @@ function OrganizerList({
             <span
               aria-hidden
               style={{ transform: `translateX(${GROUPINGS.findIndex((g) => g.id === groupBy) * 100}%)` }}
-              className="absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-md bg-background shadow-sm dark:bg-state-active transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none"
+              className="absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-[10px] bg-background shadow-sm transition-transform duration-350 ease-[cubic-bezier(0.34,1.4,0.64,1)] dark:bg-state-active motion-reduce:transition-none"
             />
             {GROUPINGS.map((option) => (
               <button
@@ -674,7 +675,7 @@ function OrganizerList({
                 aria-checked={groupBy === option.id}
                 onClick={() => setGroupBy(option.id)}
                 className={cn(
-                  "relative rounded-md px-1 py-1 text-center font-medium text-muted-foreground transition-[color,transform] duration-150 ease-out hover:text-foreground active:scale-95",
+                  "relative rounded-lg px-1 py-1.5 text-center font-medium text-muted-foreground transition-[color,transform] duration-150 ease-out hover:text-foreground active:scale-95",
                   groupBy === option.id && "text-foreground",
                 )}
               >
@@ -682,41 +683,15 @@ function OrganizerList({
               </button>
             ))}
           </div>
-          <HeaderButton
-            icon={compact ? "LayoutList" : "Rows2"}
-            label={compact ? "Show details under each title" : "Compact rows"}
-            className="rounded-md p-1.5"
-            onClick={() => setCompact(!compact)}
-          />
-          {parentKeys.length > 0 ? (
-            <HeaderButton
-              icon={anyUnfolded ? "ChevronsUp" : "ChevronsDown"}
-              label={anyUnfolded ? "Fold agents" : "Unfold agents"}
-              className="rounded-md p-1.5"
-              onClick={() => setUnfolded(anyUnfolded ? [] : parentKeys)}
-            />
-          ) : null}
-          <HeaderButton icon="FolderPlus" label="New section" className="rounded-md p-1.5" onClick={() => setCreating(true)} />
-        </div>
-        {/* Meter: each bucket's share of the list; the grey rest is quiet threads. */}
-        <div className="mx-2 flex h-1 gap-0.5 overflow-hidden rounded-full" aria-hidden>
-          {stats.map((stat) => (
-            <span
-              key={stat.key}
-              style={{ flexGrow: stat.n }}
-              className={cn(
-                "rounded-full bg-current transition-[flex-grow,opacity] duration-300 ease-out motion-reduce:transition-none",
-                stat.className,
-                focused && focused.key !== stat.key && "opacity-30",
-              )}
-            />
-          ))}
-          <span
-            style={{ flexGrow: Math.max(awake.length - stats.reduce((n, stat) => n + stat.n, 0), 0) }}
-            className="rounded-full bg-border transition-[flex-grow] duration-300 ease-out motion-reduce:transition-none"
+          <ViewMenu
+            compact={compact}
+            setCompact={setCompact}
+            agents={parentKeys.length === 0 ? null : anyUnfolded ? "Fold agents" : "Unfold agents"}
+            toggleAgents={() => setUnfolded(anyUnfolded ? [] : parentKeys)}
+            newSection={() => setCreating(true)}
           />
         </div>
-        <div className="@container flex h-6 items-center gap-0.5 px-1 font-mono text-[11px] leading-4 text-muted-foreground">
+        <div className="@container flex min-h-7 flex-wrap items-center gap-1.5 px-1 text-xs leading-4 text-muted-foreground">
           {stats.map((stat) => (
             <button
               key={stat.key}
@@ -726,19 +701,21 @@ function OrganizerList({
               title={focused?.key === stat.key ? "Show all threads" : `Show only threads that ${stat.key === "needs" ? "need you" : stat.key === "unread" ? "are unread" : stat.label}`}
               onClick={() => setFocus(focused?.key === stat.key ? null : stat.key)}
               className={cn(
-                "group/chip flex items-center rounded-md border border-transparent px-1.5 py-0.5 whitespace-nowrap transition-[color,background-color,transform] duration-150 ease-out hover:bg-state-hover hover:text-foreground active:scale-95",
-                focused?.key === stat.key && "border-border bg-state-active text-foreground",
+                "group/chip relative flex items-center rounded-full px-2.5 py-1.5 font-medium whitespace-nowrap transition-[opacity,scale] duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:scale-105 active:scale-92 motion-reduce:transition-none",
+                stat.className,
+                focused && focused.key !== stat.key && "opacity-50",
               )}
             >
-              <Icon name={stat.icon} className={cn("mr-1 size-3", stat.className)} aria-hidden />
+              <span className={cn("absolute inset-0 rounded-full bg-current transition-opacity duration-150", focused?.key === stat.key ? "opacity-25" : "opacity-10 group-hover/chip:opacity-20")} aria-hidden />
+              <Icon name={stat.icon} className={cn("relative mr-1.5 size-3.5 motion-reduce:animate-none", stat.key === "running" && "animate-[tl-orbit_1.1s_linear_infinite]")} aria-hidden />
               {/* Keyed by the count, so a change rolls the new number in. */}
-              <span key={stat.n} className="text-foreground tabular-nums animate-in fade-in slide-in-from-bottom-2 duration-200 motion-reduce:[--tw-enter-translate-y:0]">
+              <span key={stat.n} className="relative tabular-nums animate-in fade-in slide-in-from-bottom-2 duration-200 motion-reduce:[--tw-enter-translate-y:0]">
                 {stat.n}
               </span>
               {/* With three or more kinds the words would wrap: they unroll on the one in use. */}
               <span
                 className={cn(
-                  "grid transition-[grid-template-columns] duration-200 ease-out motion-reduce:transition-none",
+                  "relative grid transition-[grid-template-columns] duration-200 ease-out motion-reduce:transition-none",
                   stats.length < 3 || focused?.key === stat.key
                     ? "grid-cols-[1fr]"
                     : "grid-cols-[0fr] group-hover/chip:grid-cols-[1fr] group-focus-visible/chip:grid-cols-[1fr]",
@@ -751,8 +728,8 @@ function OrganizerList({
             </button>
           ))}
           {quiet ? (
-            <span className="flex items-center gap-1.5 px-1.5">
-              <Icon name="Coffee" className="size-3" aria-hidden />
+            <span className="flex items-center gap-2 px-1.5">
+              <Icon name="Coffee" className="size-4" aria-hidden />
               all quiet
             </span>
           ) : null}
@@ -761,10 +738,10 @@ function OrganizerList({
               type="button"
               title={`Open ${upNext.displayTitle}`}
               onClick={goNext}
-              className="group/next ml-auto flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-foreground transition-[background-color,transform] duration-150 ease-out hover:bg-state-hover active:scale-95"
+              className="group/next ml-auto flex shrink-0 items-center gap-1.5 rounded-full p-1.5 font-medium text-foreground transition-[background-color,scale] duration-150 ease-out hover:bg-state-hover active:scale-92"
             >
-              <span className="@max-[13rem]:sr-only">Next</span>
-              <Icon name="ArrowRight" className="size-3 transition-transform duration-150 ease-out group-hover/next:translate-x-0.5" aria-hidden />
+              <span className={cn("@max-[12rem]:sr-only", stats.length > 1 && "@max-[20rem]:sr-only")}>Next</span>
+              <Icon name="ArrowRight" className="size-3.5 transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover/next:translate-x-1 motion-reduce:transition-none" aria-hidden />
             </button>
           ) : null}
         </div>
@@ -1014,7 +991,7 @@ function GroupView({ id, label, nodes, drop, collapsed, toggle, context, empty, 
             <span
               key={what}
               title={`${n} ${what}`}
-              className={cn("flex shrink-0 items-center gap-0.5 font-mono text-[11px] tabular-nums animate-in fade-in duration-200", textColourOf(look.className))}
+              className={cn("flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums animate-in fade-in duration-200", textColourOf(look.className))}
             >
               <Icon name={look.icon} className="size-3" aria-label={what} />
               {n}
@@ -1059,6 +1036,71 @@ function DropLine({ at }: { at: "top" | "bottom" | null }) {
         at === "top" ? "-top-px" : "-bottom-px",
       )}
     />
+  );
+}
+
+const MENU_ITEM = "flex cursor-default items-center gap-2.5 rounded-lg px-2.5 py-2 outline-none data-highlighted:bg-state-hover";
+
+/** How the list looks, behind one button. */
+function ViewMenu({
+  compact,
+  setCompact,
+  agents,
+  toggleAgents,
+  newSection,
+}: {
+  compact: boolean;
+  setCompact: (compact: boolean) => void;
+  /** Null when no row has agents. */
+  agents: string | null;
+  toggleAgents: () => void;
+  newSection: () => void;
+}) {
+  // The new section's field takes the focus; the menu must not take it back as it closes.
+  const naming = useRef(false);
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <HeaderButton icon="SlidersHorizontal" label="View options" className="shrink-0 rounded-xl p-2 [&_svg]:size-4" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          {...usePortalScopeProps()}
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          onCloseAutoFocus={(event) => {
+            if (naming.current) event.preventDefault();
+            naming.current = false;
+          }}
+          className="z-50 flex min-w-48 origin-(--radix-dropdown-menu-content-transform-origin) flex-col rounded-xl border border-border bg-popover p-1 text-[13px] text-popover-foreground shadow-lg animate-in fade-in zoom-in-90 duration-250 ease-[cubic-bezier(0.34,1.4,0.64,1)] data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:duration-100 motion-reduce:[--tw-enter-scale:1]"
+        >
+          <DropdownMenu.CheckboxItem checked={compact} onCheckedChange={setCompact} className={MENU_ITEM}>
+            <Icon name="Rows2" className="size-4 text-muted-foreground" aria-hidden />
+            Compact rows
+            <DropdownMenu.ItemIndicator className="ml-auto">
+              <Icon name="Check" className="size-4" aria-hidden />
+            </DropdownMenu.ItemIndicator>
+          </DropdownMenu.CheckboxItem>
+          {agents ? (
+            <DropdownMenu.Item onSelect={toggleAgents} className={MENU_ITEM}>
+              <Icon name={agents === "Fold agents" ? "ChevronsUp" : "ChevronsDown"} className="size-4 text-muted-foreground" aria-hidden />
+              {agents}
+            </DropdownMenu.Item>
+          ) : null}
+          <DropdownMenu.Item
+            onSelect={() => {
+              naming.current = true;
+              newSection();
+            }}
+            className={MENU_ITEM}
+          >
+            <Icon name="FolderPlus" className="size-4 text-muted-foreground" aria-hidden />
+            New section
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 
