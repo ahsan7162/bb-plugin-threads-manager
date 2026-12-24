@@ -3,8 +3,36 @@
 A replacement for bb's sidebar thread list.
 
 - **Layout:** Pinned, then your custom sections, then everything else grouped
-  by **Date** (Today, Yesterday, This week, Older) or by **Project**. The
-  switch sits at the top of the list.
+  by **Date** (Today, Yesterday, This week, Older), by **Project** or by
+  **Status** (needs you, failed, running, unread, idle). The switch sits at
+  the top of the list, beside a **compact rows** toggle that keeps one line
+  per thread unless it is running or has agents.
+- **Search:** press `/` and type; every word must appear in the title, project
+  or branch. Enter opens the first match, Esc clears.
+- **What it is doing now:** a running row's second line is its current step
+  ("Running npm test"), read every 4 seconds for up to 30 running rows while
+  the window shows.
+- **Row buttons:** hover a row for Stop (running), Retry (failed) or Snooze,
+  then Peek, Archive and bb's menu. In a narrow sidebar Snooze and Archive are
+  only in the menu.
+- **Peek and reply:** the eye button, or Space on a focused row, opens a card
+  beside the list with the thread's last reply, its live step and its pull
+  requests, and a box to answer from. The thread you have open stays open. A
+  reply to a running thread is queued until its turn ends. An unsent reply is
+  kept until the page reloads. A thread waiting on a question or approval has
+  to be opened to answer it.
+- **Snooze:** put a thread away for an hour, until tomorrow or Monday at 09:00,
+  or until it has news. It waits in **Snoozed** at the bottom and returns by
+  itself; any news brings it back early. Snoozes are kept on the bb server, so
+  every device sees them. Agents go away with their thread and have no snooze
+  of their own, and a thread can't be snoozed while it, or an agent under it,
+  needs you.
+- **Select several:** click a status icon, Alt-click a row, or press X on a
+  focused one; Shift-click takes the range. The bar at the bottom marks them
+  read, snoozes or archives them, and bb's right-click menu acts on all.
+- **Drag:** drop a row on a section, on Pinned (also to reorder), or on the
+  groups below to take it out. Mouse only; Esc cancels. Dragging out of the
+  sidebar still opens bb's split view.
 - **Dates** use each thread's last activity (`latestAttentionAt`). Running
   threads count as today. "This week" is the last 7 days, not the calendar week.
 - **Under each title:** where the thread runs. That is the bb project name, or
@@ -16,15 +44,17 @@ A replacement for bb's sidebar thread list.
   green: full strength until you read it, slightly softer after.
 - **At a glance:** under the Date / Project switch, a meter shows each
   status's share of the list, and a line counts threads that need you, failed,
-  are running or are unread, plus the total. Click a count to show only those
-  threads; click it again for all. Each group header shows its thread count.
+  are running or are unread. Click a count to show only those
+  threads; click it again for all. **Next** opens the thread that most needs
+  you. Each group header shows its thread count, and a closed group also what
+  needs you, failed or runs inside it. Rows that need you or failed are tinted.
   A row's right edge shows a state pill: how long it has run while running
-  (blue spinner, 3m), or the local time the state began (Nov 15, 01:09) for
-  waiting for input or host (amber), queued, provisioning, starting or
-  stopping (gray clock), error or failed (red) and finished but unread
-  (green dot). Run time counts from the turn's start, also after a reload. An
+  (blue, 3m), or the local time the state began (01:09, or Nov 15, 01:09 on
+  another day) for waiting for input or host (amber), queued, provisioning,
+  starting or stopping (gray), error or failed (red) and finished but unread
+  (green). Run time counts from the turn's start, also after a reload. An
   idle thread already read shows how long ago it was last active (4m, 3h, 2d,
-  5w) instead. Hovering the row swaps these for its actions menu. The open thread is outlined with a
+  5w) instead. Hovering the row swaps these for its buttons. The open thread is outlined with a
   glowing accent bar on its left edge.
 - **Agent tree:** unfolded agents hang off their thread as a tree, with a
   tick to each one. Threads that did not start each other are never joined.
@@ -91,12 +121,15 @@ A replacement for bb's sidebar thread list.
   rows inside it until you unfold it. It reads again every 10 seconds only
   while one runs. A foreground subagent shows once its turn ends, because bb
   counts only background ones as running.
-- **Motion:** rows fade and rise 4px (200ms) when a group opens or a thread
-  lands in it, 25ms apart; unfolded agents enter the same way and fold away
-  with a 100ms fade; the group arrow and the agent chevron turn in 150ms; a
-  status icon zooms in when it changes, and "Needs you" pulses. With the OS
-  "reduce motion" setting on, only short fades remain.
-- **Sections:** **Section** creates one. Hover a section header to start a
+- **Motion:** rows and headers glide to a new place (240ms) instead of jumping,
+  one highlight follows the pointer from row to row, and the peek card slides
+  between rows. New rows fade and rise 4px, 25ms apart. A row whose run ends
+  gets one green sweep; "Needs you" pulses. With the OS "reduce motion"
+  setting on, only short fades remain.
+- **Keys:** `/` search, Up and Down move, Enter opens, Space peeks, X selects,
+  Esc clears. From anywhere: Mod+Alt+F searches, Mod+Alt+J opens the next
+  thread that needs you (Mod is Cmd on a Mac, Ctrl elsewhere).
+- **Sections:** the folder button creates one. Hover a section header to start a
   thread in it, rename it or delete it (click twice; its threads stay). A
   thread's menu has **Move to section**.
 
@@ -104,10 +137,13 @@ A replacement for bb's sidebar thread list.
 
 ```sh
 npm install --include=dev
-npm test           # organize.ts: date buckets, layout, agent tree, subagents, repo detection
+npm test           # organize.ts: grouping, snooze, search, drag targets, agent tree, subagents, repo detection
 npm run typecheck
 bb plugin build && bb plugin reload threads-manager
 ```
+
+bb serves the app from `dist/` as it is on disk, so a build alone already
+changes what a new window loads: always reload straight after it.
 
 To switch back to bb's built-in list:
 `bb settings ui set sidebar.threadListProvider thread-list/thread-list`, or use

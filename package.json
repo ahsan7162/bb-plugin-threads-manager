@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Thread organizer",
-    "description": "Group sidebar threads by pin, section, date or project, with each thread's status, run time, agents and pull requests on its row.",
+    "description": "See what every thread is doing now, peek at its last reply and answer from the sidebar. Search, snooze, drag, bulk actions, and grouping by date, project or status.",
     "branding": {
       "icon": "ListView"
     },
@@ -61,7 +61,7 @@
     "tailwind-merge": "^3.7.0",
     "vaul": "^1.1.2"
   },
-  "description": "Group sidebar threads by pin, section, date or project, with each thread's status, run time, agents and pull requests on its row.",
+  "description": "See what every thread is doing now, peek at its last reply and answer from the sidebar. Search, snooze, drag, bulk actions, and grouping by date, project or status.",
   "scripts": {
     "test": "node --test organize.test.ts",
     "typecheck": "tsc"
@@ -75,8 +75,9 @@
     "pull-requests",
     "github",
     "subagents",
-    "agents",
-    "organize"
+    "organize",
+    "search",
+    "snooze"
   ],
   "repository": {
     "type": "git",
