@@ -1,7 +1,7 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
 // Pinned, then your custom sections, then the rest by date, project/repo or status, then what
 // is snoozed. The peek card, dragging, snoozing and the list's motion have files of their own.
-import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
@@ -235,6 +235,11 @@ interface ListContext {
   archive: (threadIds: readonly string[]) => void;
   /** Search words, marked in each title. */
   tokens: readonly string[];
+  /** Selected thread ids in list order; the row menu acts on all of them. */
+  selected: readonly string[];
+  /** Adds or removes one row, or with `range` every row from the last one picked. */
+  select: (threadId: string, range: boolean) => void;
+  clearSelection: () => void;
   /** The thread the peek card shows. */
   peeked: string | null;
   /** Null on a phone, where the card has no room beside the list. */
@@ -270,6 +275,7 @@ function OrganizerList({
   const [compact, setCompact] = useLocalState<boolean>("compact", false, isBoolean);
   const [snoozedOpen, setSnoozedOpen] = useLocalState<boolean>("snoozedOpen", false, isBoolean);
   const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<readonly string[]>([]);
   const [peeked, setPeeked] = useState<string | null>(null);
   const snoozes = useSnoozes();
   const { canSnooze, snooze, wake } = useSnoozeActions();
@@ -372,6 +378,8 @@ function OrganizerList({
   const rowOrder = () =>
     [...(list.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].map((row) => row.dataset.row!);
   const tokens = useMemo(() => queryTokens(query), [query]);
+  // A selected thread that left (archived, deleted) leaves the selection with it.
+  const selected = picked.filter((id) => looked.some((t) => t.id === id));
 
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const context: ListContext = {
@@ -405,12 +413,30 @@ function OrganizerList({
     now: Date.now(),
     snoozeOf: (thread) => (away.has(thread.id) ? (snoozes[thread.id] ?? null) : null),
     canSnooze,
-    snooze,
+    snooze: (ids, until) => {
+      snooze(ids, until);
+      setPicked([]);
+    },
     wake,
     archive: (ids) => {
       void requestArchive(ids).catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Couldn't archive" }));
+      setPicked([]);
     },
     tokens,
+    selected,
+    select: (threadId, range) => {
+      const order = rowOrder();
+      const from = order.indexOf(picked.at(-1) ?? "");
+      const to = order.indexOf(threadId);
+      if (range && from !== -1 && to !== -1) {
+        const run = order.slice(Math.min(from, to), Math.max(from, to) + 1);
+        // The row just picked stays last: the next range starts from it.
+        setPicked([...picked.filter((id) => !run.includes(id)), ...run.filter((id) => id !== threadId), threadId]);
+      } else {
+        setPicked(picked.includes(threadId) ? picked.filter((id) => id !== threadId) : [...picked, threadId]);
+      }
+    },
+    clearSelection: () => setPicked([]),
     peeked,
     peek: isCompactViewport ? null : (threadId) => setPeeked((id) => (id === threadId ? null : threadId)),
     dragging: drag?.threadId ?? null,
@@ -584,10 +610,11 @@ function OrganizerList({
   const peekAnchor = peekedThread ? rowElement(peekedThread.id) : null;
   const focusRow = (threadId: string | undefined) =>
     list.current?.querySelector<HTMLElement>(`a[data-sidebar-thread-id="${CSS.escape(threadId ?? "")}"]`)?.focus();
-  // Up and Down walk the rows (from the search field too), Space peeks.
+  // Up and Down walk the rows (from the search field too), Space peeks, X selects.
   const onKeyDown = (event: KeyboardEvent) => {
     const onRow = (event.target as HTMLElement).dataset.sidebarThreadId;
     const inSearch = event.target === searchField.current;
+    if (event.key === "Escape" && selected.length > 0) return context.clearSelection();
     if (event.metaKey || event.ctrlKey || event.altKey || (!onRow && !inSearch)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const order = rowOrder();
@@ -599,6 +626,9 @@ function OrganizerList({
     } else if (onRow && event.key === " " && context.peek) {
       event.preventDefault();
       context.peek(onRow);
+    } else if (onRow && event.key.toLowerCase() === "x") {
+      event.preventDefault();
+      context.select(onRow, event.shiftKey);
     }
   };
 
@@ -636,6 +666,7 @@ function OrganizerList({
       {...motion}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
+      data-selecting={selected.length > 0 ? "" : undefined}
       data-dragging={drag ? "" : undefined}
       data-compact={compact ? "" : undefined}
       className="group/list @container/list relative flex flex-col gap-5 px-2 pb-4 text-sm data-dragging:cursor-grabbing"
@@ -829,6 +860,18 @@ function OrganizerList({
         </p>
       ) : null}
 
+      {selected.length > 0 ? (
+        <BulkBar
+          count={selected.length}
+          onRead={() => {
+            for (const threadId of selected) void sdk.threads.markRead({ threadId });
+            context.clearSelection();
+          }}
+          onSnooze={(until) => context.snooze(selected, until)}
+          onArchive={() => context.archive(selected)}
+          onClear={context.clearSelection}
+        />
+      ) : null}
       {drag
         ? createPortal(
             <div {...portalScope} ref={ghost} aria-hidden className="pointer-events-none fixed top-0 left-0 z-50">
@@ -864,6 +907,40 @@ function OrganizerList({
           }}
         />
       ) : null}
+    </div>
+  );
+}
+
+/** What to do with the selected rows; it rises from the bottom of the list with the first one. */
+function BulkBar({
+  count,
+  onRead,
+  onSnooze,
+  onArchive,
+  onClear,
+}: {
+  count: number;
+  onRead: () => void;
+  onSnooze: (until: number | null) => void;
+  onArchive: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <div
+      role="toolbar"
+      aria-label={`${count} selected`}
+      className="sticky bottom-2 z-20 flex items-center gap-0.5 rounded-xl border border-border bg-popover p-1 pl-3 text-popover-foreground shadow-lg animate-in fade-in slide-in-from-bottom-4 duration-200 ease-out motion-reduce:[--tw-enter-translate-y:0]"
+    >
+      <span className="mr-auto text-xs font-medium tabular-nums">
+        <span key={count} className="inline-block animate-in fade-in slide-in-from-bottom-2 duration-200 motion-reduce:[--tw-enter-translate-y:0]">
+          {count}
+        </span>{" "}
+        selected
+      </span>
+      <HeaderButton icon="MailOpen" label="Mark read" className="rounded-lg p-2" onClick={onRead} />
+      <SnoozeMenu onPick={onSnooze} trigger={<HeaderButton icon="Clock" label="Snooze" className="rounded-lg p-2" />} />
+      <HeaderButton icon="Archive" label="Archive" className="rounded-lg p-2" onClick={onArchive} />
+      <HeaderButton icon="X" label="Clear selection" className="rounded-lg p-2" onClick={onClear} />
     </div>
   );
 }
@@ -1250,11 +1327,21 @@ function Row({
   const shortcut = useSidebarThreadShortcut(thread.id);
   const step = useStep(badge?.tone === "running" ? thread.id : null);
   const snoozed = context.snoozeOf(thread);
+  const selected = context.selected.includes(thread.id);
   const active = thread.id === context.activeThreadId;
   const justFinished = badge?.tone === "success" && context.now - since < FINISH_MS;
   // The buttons mount on first hover or focus: on every row at once they made a long list slow.
   const [armed, setArmed] = useState(false);
   const arm = () => setArmed(true);
+  const onClick = (event: MouseEvent) => {
+    // Shift picks a run of rows, Alt one row; once rows are picked a plain click adds to them.
+    if (event.shiftKey || event.altKey || (context.selected.length > 0 && !event.metaKey && !event.ctrlKey)) {
+      event.preventDefault();
+      context.select(thread.id, event.shiftKey);
+    } else {
+      context.onNavigate();
+    }
+  };
 
   return (
     <ThreadActionsContextMenu
@@ -1262,6 +1349,7 @@ function Row({
       requestRename={requestRename}
       disabled={renaming}
       dragging={context.dragging === thread.id}
+      experimental_bulkThreads={selected ? context.selected.map((id) => ({ id })) : undefined}
     >
       <div
         data-row={thread.id}
@@ -1281,6 +1369,7 @@ function Row({
               : badge?.tone === "error"
                 ? "border-transparent bg-destructive-text/6"
                 : "border-transparent",
+          selected && "border-primary/40 bg-primary/10",
           context.peeked === thread.id && "border-border bg-state-hover",
           context.dragging === thread.id && "opacity-40",
           ROW_ENTER,
@@ -1294,6 +1383,22 @@ function Row({
           </span>
         ) : null}
         <StatusIcon thread={thread} />
+        {/* Over the status icon: a checkbox, on hover or while rows are being picked. */}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={selected}
+          aria-label={`Select ${thread.displayTitle}`}
+          tabIndex={-1}
+          onClick={(event) => context.select(thread.id, event.shiftKey)}
+          className={cn(
+            "absolute left-2 z-10 flex size-5 items-center justify-center rounded-md border border-border bg-background text-primary-foreground opacity-0 transition-[opacity,background-color,border-color,transform] duration-150 ease-out hover:border-primary hover:opacity-100 active:scale-90 group-data-selecting/list:opacity-100",
+            kind === "workflow" ? "top-1.5" : "top-2 group-data-compact/list:top-1",
+            selected && "border-primary bg-primary",
+          )}
+        >
+          {selected ? <Icon name="Check" className="size-3.5 animate-in zoom-in-50 duration-150" aria-hidden /> : null}
+        </button>
         <div className="flex min-w-0 flex-1 flex-col">
           {renaming ? (
             <InlineInput
@@ -1311,7 +1416,7 @@ function Row({
               href={thread.href}
               {...split.splitProps}
               draggable={false}
-              onClick={context.onNavigate}
+              onClick={onClick}
               aria-label={thread.displayTitle}
               aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
               data-sidebar-thread-shortcut-target=""
@@ -1328,7 +1433,7 @@ function Row({
               {context.tokens.length > 0 ? <Marked text={thread.displayTitle} tokens={context.tokens} /> : <ThreadTitle threadId={thread.id} />}
             </a>
             {/* Jump key while the modifier is held, else the state pill or the age; hovering swaps them for the row's buttons. */}
-            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground/80 tabular-nums transition-opacity duration-150 ease-out group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0">
+            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground/80 tabular-nums transition-opacity duration-150 ease-out group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0 group-data-selecting/list:opacity-100!">
               {hasUnsubmittedDraft ? <Icon name="Edit" className="size-3" aria-label="Unsent draft" /> : null}
               {shortcut ? (
                 <kbd className="rounded border border-border bg-background px-1 font-mono leading-4 text-foreground animate-in fade-in zoom-in-90 duration-100">
@@ -1472,7 +1577,7 @@ function RowActions({
   return (
     <div
       data-row-actions=""
-      className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100 group-data-dragging/list:hidden"
+      className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100 group-data-selecting/list:hidden group-data-dragging/list:hidden"
     >
       {snoozed ? (
         <HeaderButton icon="BellDot" label="Wake now" className="rounded-md p-1" tabIndex={-1} onClick={() => context.wake([thread.id])} />
