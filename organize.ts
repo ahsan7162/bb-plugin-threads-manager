@@ -937,6 +937,66 @@ export function toPullRequest(url: string, raw: RawPullRequest | null): PullRequ
   };
 }
 
+export type PrTone = "good" | "bad" | "wait" | "quiet";
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Where a PR stands, in a few words: what stops it first, else what it waits for. */
+export function prVerdict(pr: PullRequest): { tone: PrTone; text: string } {
+  if (pr.state === "merged") return { tone: "quiet", text: "Merged" };
+  if (pr.state === "closed") return { tone: "quiet", text: "Closed, not merged" };
+  if (pr.state === "unknown") return { tone: "quiet", text: "State unknown" };
+  const { failedCount, pendingCount, state: checks } = pr.checks;
+  const review = pr.review?.state;
+  const unresolved = pr.comments?.unresolved ?? 0;
+  if (pr.mergeability?.state === "conflicts") return { tone: "bad", text: "Has merge conflicts" };
+  if (checks === "failing") return { tone: "bad", text: failedCount ? `${plural(failedCount, "check")} failing` : "Checks failing" };
+  if (review === "changes_requested") return { tone: "bad", text: "Changes requested" };
+  if (checks === "pending") return { tone: "wait", text: pendingCount ? `${plural(pendingCount, "check")} running` : "Checks running" };
+  if (unresolved > 0) return { tone: "wait", text: `${plural(unresolved, "comment")} to resolve` };
+  if (pr.state === "draft") return { tone: "quiet", text: "Draft" };
+  if (review === "review_required" || review === "review_requested") return { tone: "wait", text: "Waiting for review" };
+  // Not "ready to merge": GitHub may still be working that out, or a branch rule may hold it.
+  if (review === "approved") return { tone: "good", text: checks === "passing" ? "Approved, checks pass" : "Approved" };
+  return checks === "passing" ? { tone: "good", text: "Checks pass" } : { tone: "quiet", text: "Open" };
+}
+
+export interface PrStep {
+  key: "checks" | "review" | "comments" | "merge";
+  tone: PrTone;
+  text: string;
+}
+/** The way to a merge, step by step; null for a PR whose way is over or not known. */
+export function prSteps(pr: PullRequest): PrStep[] | null {
+  if (pr.state !== "open" && pr.state !== "draft") return null;
+  const { passedCount = 0, failedCount = 0, pendingCount = 0, state } = pr.checks;
+  const total = passedCount + failedCount + pendingCount;
+  const review = pr.review?.state;
+  const { total: comments, unresolved } = pr.comments ?? { total: 0, unresolved: 0 };
+  const conflicts = pr.mergeability?.state === "conflicts";
+  return [
+    {
+      key: "checks",
+      tone: state === "failing" ? "bad" : state === "pending" ? "wait" : state === "passing" ? "good" : "quiet",
+      text: total > 0 ? `${passedCount} of ${total}` : state === "passing" ? "Passing" : state === "failing" ? "Failing" : state === "pending" ? "Running" : "None",
+    },
+    {
+      key: "review",
+      tone: review === "approved" ? "good" : review === "changes_requested" ? "bad" : review === "review_required" || review === "review_requested" ? "wait" : "quiet",
+      text: review === "approved" ? "Approved" : review === "changes_requested" ? "Changes" : review === "review_required" || review === "review_requested" ? "Waiting" : "None",
+    },
+    {
+      key: "comments",
+      tone: unresolved > 0 ? "wait" : comments > 0 ? "good" : "quiet",
+      text: unresolved > 0 ? `${unresolved} open` : comments > 0 ? "None open" : "None",
+    },
+    {
+      key: "merge",
+      tone: conflicts ? "bad" : prVerdict(pr).tone === "good" ? "good" : "quiet",
+      text: conflicts ? "Conflicts" : pr.state === "draft" ? "Draft" : "Open",
+    },
+  ];
+}
+
 /** What a row says about its pull requests beyond their state; only open and draft PRs count. */
 export interface PrSignals {
   /** The worst check state among them. */

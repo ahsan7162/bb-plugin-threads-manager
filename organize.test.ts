@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { PullRequest } from "./contract.ts";
 import {
   agentNodes,
   agentState,
@@ -26,6 +27,8 @@ import {
   promptOfLine,
   queryTokens,
   prSignals,
+  prSteps,
+  prVerdict,
   rowBadge,
   prsKey,
   scanKeyOfPrsKey,
@@ -419,6 +422,38 @@ test("toPullRequest maps GitHub's states onto the badge", () => {
     state: "unknown",
     checks: { state: "unknown" },
   });
+});
+
+test("a PR's verdict names what stops it first, then what it waits for", () => {
+  const pr = (patch: Partial<PullRequest>): PullRequest => ({
+    number: 1,
+    title: "t",
+    url: "u",
+    state: "open",
+    checks: { state: "passing", passedCount: 4 },
+    review: { state: "approved" },
+    comments: { total: 2, unresolved: 0 },
+    ...patch,
+  });
+  const failing = { state: "failing", passedCount: 3, failedCount: 1 };
+  const say = (patch: Partial<PullRequest>) => prVerdict(pr(patch));
+  assert.deepEqual(say({}), { tone: "good", text: "Approved, checks pass" });
+  assert.equal(say({ checks: failing, mergeability: { state: "conflicts" } }).text, "Has merge conflicts");
+  assert.deepEqual(say({ checks: failing }), { tone: "bad", text: "1 check failing" });
+  assert.equal(say({ checks: { state: "pending", pendingCount: 2 } }).text, "2 checks running");
+  assert.equal(say({ comments: { total: 2, unresolved: 2 } }).text, "2 comments to resolve");
+  assert.equal(say({ state: "draft" }).text, "Draft");
+  assert.equal(say({ review: { state: "review_required" } }).text, "Waiting for review");
+  assert.equal(say({ review: { state: "none" }, checks: { state: "no_checks" } }).text, "Open");
+  assert.equal(say({ state: "merged", checks: failing }).text, "Merged");
+
+  assert.deepEqual(prSteps(pr({ checks: failing }))!.map((s) => [s.tone, s.text]), [
+    ["bad", "3 of 4"],
+    ["good", "Approved"],
+    ["good", "None open"],
+    ["quiet", "Open"],
+  ]);
+  assert.equal(prSteps(pr({ state: "merged" })), null);
 });
 
 test("prsKey re-reads history per turn and refreshes states per tick", () => {
