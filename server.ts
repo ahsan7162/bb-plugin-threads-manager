@@ -136,7 +136,7 @@ async function openTranscript(sessionId: string, agentId: string): Promise<FileH
   return null;
 }
 
-/** The prompt a subagent got (its transcript's first line) and the model it ran on (the first assistant line). */
+/** The prompt a subagent got (the first message in its transcript) and the model it ran on (the first assistant line). */
 async function readTranscriptHead(sessionId: string, agentId: string): Promise<TranscriptHead> {
   const none = { prompt: null, model: null };
   const file = await openTranscript(sessionId, agentId);
@@ -144,7 +144,7 @@ async function readTranscriptHead(sessionId: string, agentId: string): Promise<T
   try {
     const decoder = new StringDecoder("utf8");
     let rest = "";
-    let first: string | null = null;
+    let prompt: string | null = null;
     let model: string | null = null;
     for (let size = 0; model === null && size < HEAD_READ_CAP; ) {
       const { bytesRead, buffer } = await file.read({ buffer: Buffer.alloc(65_536) });
@@ -153,11 +153,12 @@ async function readTranscriptHead(sessionId: string, agentId: string): Promise<T
       const lines = (rest + decoder.write(buffer.subarray(0, bytesRead))).split("\n");
       rest = lines.pop()!;
       for (const line of lines) {
-        if (first === null) first = line;
-        else if ((model = modelOfLine(line)) !== null) break;
+        if ((model = modelOfLine(line)) !== null) break;
+        // Lines about attachments can come before it.
+        prompt ??= promptOfLine(line);
       }
     }
-    return { prompt: promptOfLine(first ?? rest), model };
+    return { prompt: prompt ?? promptOfLine(rest), model };
   } catch {
     return none;
   } finally {

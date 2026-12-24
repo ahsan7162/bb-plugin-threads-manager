@@ -719,7 +719,7 @@ export function matchesStep(step: SubagentStep, { kinds, failed, slow, query }: 
   );
 }
 
-/** The prompt in a Claude Code transcript's first line (the user message that started the agent). */
+/** The prompt in a line of a Claude Code transcript: the user message that started the agent; null in a line without a message. */
 export function promptOfLine(line: string): string | null {
   try {
     const content = (JSON.parse(line) as { message?: { content?: unknown } }).message?.content;

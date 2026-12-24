@@ -626,7 +626,8 @@ test("a step's or a watched run's time goes down to the second", () => {
   assert.deepEqual([-5, 420, 9_960, 59_400, 59_600, 845_000, 3_900_000].map(formatTook), ["0.0s", "0.4s", "10s", "59s", "1m 00s", "14m 05s", "1h 05m"]);
 });
 
-test("a subagent transcript's first line is its prompt; its first assistant line names its model", () => {
+test("a subagent transcript's first message is its prompt; its first assistant line names its model", () => {
+  assert.equal(promptOfLine(JSON.stringify({ type: "attachment", attachment: { content: "CLAUDE.md" } })), null);
   assert.equal(promptOfLine(JSON.stringify({ type: "user", message: { role: "user", content: "Fix the bug" } })), "Fix the bug");
   assert.equal(
     promptOfLine(JSON.stringify({ message: { content: [{ type: "text", text: "Part one" }, { type: "image" }, { type: "text", text: "two" }] } })),
