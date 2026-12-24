@@ -765,6 +765,40 @@ export function commandsOfLine(line: string): { command: string; about: string }
   }
 }
 
+/** How far bb's time of a look and the transcript's may be apart: they are milliseconds, and a retake of the same shot takes longer. */
+const SAME_LOOK_MS = 5_000;
+/**
+ * The image a subagent got when it looked at `path` at `at`, from the lines of its transcript, which
+ * keeps it whatever became of the file.
+ */
+export async function seenImage(lines: AsyncIterable<string> | Iterable<string>, path: string, at: number): Promise<{ type: string; data: string } | null> {
+  const quoted = JSON.stringify(path);
+  let look: string | null = null;
+  let apart = SAME_LOOK_MS;
+  let image: { type: string; data: string } | null = null;
+  for await (const line of lines) {
+    // Parsed only when it can matter: these lines are long.
+    if (!line.includes(quoted) && !(look !== null && line.includes(look))) continue;
+    try {
+      const entry = JSON.parse(line) as { timestamp?: string; message?: { content?: unknown } };
+      const content = entry.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (const part of content) {
+        if (part?.type === "tool_use" && part.input?.file_path === path) {
+          const off = Math.abs(Date.parse(entry.timestamp ?? "") - at);
+          if (off < apart) [apart, look, image] = [off, String(part.id), null];
+        } else if (part?.type === "tool_result" && part.tool_use_id === look && Array.isArray(part.content)) {
+          const source = part.content.find((one: { type?: unknown }) => one?.type === "image")?.source;
+          if (typeof source?.data === "string") image = { type: String(source.media_type), data: source.data };
+        }
+      }
+    } catch {
+      // Its last line may still be being written.
+    }
+  }
+  return image;
+}
+
 const PIPE_FROM = 80;
 /**
  * A shell command with one part per line, to be read: a new line after each "&&", "||" and ";", and

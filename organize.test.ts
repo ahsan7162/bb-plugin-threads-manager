@@ -42,6 +42,7 @@ import {
   rowBadge,
   prsKey,
   scanKeyOfPrsKey,
+  seenImage,
   shownSubagentState,
   snoozeChoices,
   snoozable,
@@ -638,6 +639,17 @@ test("a subagent transcript's first message is its prompt; its first assistant l
   assert.equal(modelOfLine(assistant), "claude-opus-5-5");
   // A user line that quotes a model (a tool result) is not the agent's own model.
   assert.equal(modelOfLine(JSON.stringify({ type: "user", message: { role: "user", content: '"assistant" said "model":"x"' } })), null);
+});
+
+test("an image is found as the subagent saw it, by its path and the time nearest", async () => {
+  const at = Date.parse("2026-01-01T10:00:00Z");
+  const look = (id: string, seconds: number, path = "/s/a.png") => JSON.stringify({ timestamp: new Date(at + seconds * 1000).toISOString(), message: { content: [{ type: "tool_use", id, name: "Read", input: { file_path: path } }] } });
+  const got = (id: string, data: string) => JSON.stringify({ message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }] } });
+  const lines = [look("t1", 0), look("t2", 0, "/s/b.png"), got("t2", "other"), got("t1", "first"), look("t3", 60), got("t3", "second"), '{"cut "/s/a.png"'];
+  assert.deepEqual(await seenImage(lines, "/s/a.png", at + 8), { type: "image/png", data: "first" });
+  assert.deepEqual(await seenImage(lines, "/s/a.png", at + 60_008), { type: "image/png", data: "second" });
+  // Looked at when the transcript has no look: the file has to do.
+  assert.equal(await seenImage(lines, "/s/a.png", at + 30_000), null);
 });
 
 const layoutOf = (threads: TestThread[], groupBy: "date" | "status" = "status") =>

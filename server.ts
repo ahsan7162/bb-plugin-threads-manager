@@ -22,6 +22,7 @@ import {
   linkedPrUrls,
   modelOfLine,
   promptOfLine,
+  seenImage,
   readable,
   outputTail,
   parsePrUrl,
@@ -161,6 +162,20 @@ async function readTranscriptHead(sessionId: string, agentId: string): Promise<T
     return { prompt: prompt ?? promptOfLine(rest), model };
   } catch {
     return none;
+  } finally {
+    await file.close();
+  }
+}
+
+/** What `seenImage` finds in a subagent's transcript, as a data URL. */
+async function readSeenImage(sessionId: string, agentId: string, path: string, at: number): Promise<string | null> {
+  const file = await openTranscript(sessionId, agentId);
+  if (!file) return null;
+  try {
+    const image = await seenImage(file.readLines(), path, at);
+    return image && IMAGE_TYPES.has(image.type) && image.data.length <= (IMAGE_CAP_BYTES * 4) / 3 ? `data:${image.type};base64,${image.data}` : null;
+  } catch {
+    return null;
   } finally {
     await file.close();
   }
@@ -533,8 +548,13 @@ export default async function plugin(bb: BbPluginApi) {
     return trace;
   }
 
-  /** An image a subagent looked at `seenAt`. Its path is from the thread's history, and it is on the thread's machine. */
-  async function imageOf(threadId: string, path: string, seenAt: number) {
+  /**
+   * An image a subagent looked at `seenAt`: as it saw it, or else the file as it is now. Its path is
+   * from the thread's history, and it is on the thread's machine.
+   */
+  async function imageOf(threadId: string, { sessionId, agentId }: SubagentTrace, path: string, seenAt: number) {
+    const seen = sessionId && agentId ? await readSeenImage(sessionId, agentId, path, seenAt) : null;
+    if (seen) return { src: seen, note: null };
     const [thread] = await bb.sdk.threads.list({ threadIds: [threadId], includeHidden: true, limit: 1 });
     try {
       const file = await bb.sdk.files.read({ path, hostId: thread?.environmentHostId ?? undefined });
@@ -625,7 +645,8 @@ export default async function plugin(bb: BbPluginApi) {
     },
     stepContent: async ({ threadId, subagentId, stepId }) => {
       const agent = (await subagentsFor(threadId)).find((a) => a.id === subagentId);
-      const step = agent && (await traceFor(threadId, agent)).steps.find((s) => s.id === stepId);
+      const trace = agent ? await traceFor(threadId, agent) : EMPTY_TRACE;
+      const step = trace.steps.find((s) => s.id === stepId);
       const nothing = { image: null, changes: [], input: [], output: null };
       if (!step || step.kind === "message" || step.kind === "read") return nothing;
       const [event] = await bb.sdk.threads.events.list({
@@ -637,7 +658,7 @@ export default async function plugin(bb: BbPluginApi) {
       });
       const item = traceEventSchema.safeParse(event).data?.data.item;
       if (item?.id !== stepId) return nothing;
-      if (step.kind === "image") return { ...nothing, image: item.path ? await imageOf(threadId, item.path, step.startedAt) : null };
+      if (step.kind === "image") return { ...nothing, image: item.path ? await imageOf(threadId, trace, item.path, step.startedAt) : null };
       if (step.kind === "command" || step.kind === "tool") {
         const ran = resultEventSchema.safeParse(event).data?.data.item;
         return {
