@@ -12,6 +12,7 @@ import { z } from "zod";
 import { rpcContract, type PullRequest } from "./contract";
 import {
   asPatch,
+  commandsOfLine,
   EMPTY_TRACE,
   createdPrUrls,
   currentStep,
@@ -33,6 +34,7 @@ import {
   type Snooze,
   type Subagent,
   type SubagentEvent,
+  type SubagentStep,
   type SubagentTrace,
   type TraceEvent,
   wholeOf,
@@ -158,6 +160,33 @@ async function readTranscriptHead(sessionId: string, agentId: string): Promise<T
     return { prompt: promptOfLine(first ?? rest), model };
   } catch {
     return none;
+  } finally {
+    await file.close();
+  }
+}
+
+/** What a subagent said each command is for, by the command, and how far its transcript was read. */
+interface CommandNotes {
+  read: number;
+  about: Map<string, string>;
+}
+/** Reads on from where `notes` stopped: a running agent's transcript only grows. */
+async function readCommandNotes(notes: CommandNotes, sessionId: string, agentId: string): Promise<void> {
+  const file = await openTranscript(sessionId, agentId);
+  if (!file) return;
+  try {
+    const from = notes.read;
+    const { size } = await file.stat();
+    if (size <= from) return;
+    const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(size - from), position: from });
+    // Its last line may still be being written.
+    const end = buffer.subarray(0, bytesRead).lastIndexOf("\n") + 1;
+    for (const line of buffer.toString("utf8", 0, end).split("\n")) {
+      for (const { command, about } of commandsOfLine(line)) notes.about.set(wholeOf(command), about);
+    }
+    notes.read = from + end;
+  } catch {
+    // Then its commands show without them.
   } finally {
     await file.close();
   }
@@ -403,6 +432,19 @@ export default async function plugin(bb: BbPluginApi) {
     return head;
   }
 
+  const commandNotes = new Map<string, CommandNotes>();
+  /** The steps, each command with what the subagent said it is for. */
+  async function withNotes(steps: SubagentStep[], sessionId: string, agentId: string): Promise<SubagentStep[]> {
+    const key = `${sessionId}/${agentId}`;
+    const notes = commandNotes.get(key) ?? { read: 0, about: new Map<string, string>() };
+    commandNotes.set(key, notes);
+    const noted = () => steps.map((step) => (step.kind === "command" ? { ...step, about: notes.about.get(step.full ?? step.text) ?? null } : step));
+    const known = noted();
+    if (!known.some((step) => step.kind === "command" && step.about === null)) return known;
+    await readCommandNotes(notes, sessionId, agentId);
+    return noted();
+  }
+
   /** Where a subagent's transcript is, and its agent type, from the events right after its start. */
   const identities = new Map<string, { sessionId: string | null; agentId: string | null; agentType: string | null }>();
   async function identityOf(threadId: string, agent: Subagent) {
@@ -578,7 +620,7 @@ export default async function plugin(bb: BbPluginApi) {
       const { sessionId, agentId, steps, report } = trace;
       if (sessionId === null || agentId === null) return { agent, prompt: null, steps, report };
       const { prompt } = await headFor(sessionId, agentId, finished);
-      return { agent, prompt, steps, report };
+      return { agent, prompt, steps: await withNotes(steps, sessionId, agentId), report };
     },
     stepContent: async ({ threadId, subagentId, stepId }) => {
       const agent = (await subagentsFor(threadId)).find((a) => a.id === subagentId);

@@ -357,7 +357,7 @@ function SubagentDetail({
             </button>
           </div>
         </div>
-        {running ? <NowLine step={latest ? `${latest.verb} ${latest.text.split("\n", 1)[0]}`.trim() : "Getting started"} className="@lg:mx-6 @lg:mb-5" /> : null}
+        {running ? <NowLine step={latest ? (latest.about ?? `${latest.verb} ${latest.text.split("\n", 1)[0]}`.trim()) : "Getting started"} className="@lg:mx-6 @lg:mb-5" /> : null}
         <div style={rise(1).style} className={cn("relative flex flex-wrap items-start gap-x-8 gap-y-3 border-t border-border px-4 py-3.5 @lg:px-6", rise(1).className)}>
           {agent.state === "started" ? null : (
             <Stat label={running ? "Running for" : "Took"}>

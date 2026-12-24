@@ -121,6 +121,7 @@ export const rpcContract = defineRpcContract({
           verb: z.string(),
           text: z.string(),
           full: z.string().nullable(),
+          about: z.string().nullable(),
           state: z.enum(["running", "done", "failed"]),
           startedAt: z.number(),
           ms: z.number().nullable(),

@@ -102,7 +102,7 @@ export function Activity({
           {pointed ? (
             <>
               <Icon name={pointed.icon} fallback="Wrench" className={cn("size-3.5 shrink-0", colourOf(pointed))} />
-              <span className={cn("truncate text-foreground", pointed.kind === "command" && "font-mono text-[11px]")}>{pointed.text || pointed.verb}</span>
+              <span className={cn("truncate text-foreground", pointed.kind === "command" && pointed.about === null && "font-mono text-[11px]")}>{pointed.about ?? (pointed.text || pointed.verb)}</span>
               {pointed.ms === null ? null : <span className="ml-auto shrink-0 tabular-nums">{formatTook(pointed.ms)}</span>}
             </>
           ) : (
@@ -329,8 +329,8 @@ const FITS = 34;
 function Step({ threadId, subagentId, step, target }: { threadId: string; subagentId: string; step: SubagentStep; target: { id: string } | null }) {
   const command = step.kind === "command";
   const tool = step.kind === "tool" && step.state !== "running";
-  /** What a two-line row says first; the tool's input goes small under it. */
-  const title = step.kind === "tool" && step.text ? step.verb : null;
+  /** What a two-line row says first; the command or the tool's input goes small under it. */
+  const title = step.about ?? (step.kind === "tool" && step.text ? step.verb : null);
   const visual = (step.kind === "image" || step.kind === "edit") && step.state !== "running";
   // An image, a diff, or why something failed: these show by themselves. Any other step opens on a click.
   const [toggled, setToggled] = useState(false);

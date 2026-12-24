@@ -29,6 +29,7 @@ import {
   ALL_STEPS,
   inputLine,
   readable,
+  commandsOfLine,
   isFiltering,
   matchesStep,
   layOutCommand,
@@ -554,7 +555,7 @@ test("a subagent's trace: bb's step lines, its messages, and its handback as the
 });
 
 test("steps become chapters: each message opens one, and steps before the first have none", () => {
-  const step = (id: string, kind: StepKind = "command"): SubagentStep => ({ id, kind, icon: "", verb: "", text: id, full: null, state: "done", startedAt: 0, ms: null, lines: null, seq: 0 });
+  const step = (id: string, kind: StepKind = "command"): SubagentStep => ({ id, kind, icon: "", verb: "", text: id, full: null, about: null, state: "done", startedAt: 0, ms: null, lines: null, seq: 0 });
   const shape = (steps: SubagentStep[]) => chaptersOf(steps).map((c) => [c.message?.id ?? null, c.steps.map((s) => s.id).join("")]);
   assert.deepEqual(shape([]), []);
   assert.deepEqual(shape([step("a"), step("b")]), [[null, "ab"]]);
@@ -569,9 +570,9 @@ test("a tool's input reads as one line in the list, and its JSON is indented", (
 });
 
 test("steps are filtered by any of the kinds picked, then narrowed by failed, slow and words", () => {
-  const step = (id: string, over: Partial<SubagentStep>): SubagentStep => ({ id, kind: "command", icon: "", verb: "Ran command", text: "", full: null, state: "done", startedAt: 0, ms: 5, lines: null, seq: 0, ...over });
+  const step = (id: string, over: Partial<SubagentStep>): SubagentStep => ({ id, kind: "command", icon: "", verb: "Ran command", text: "", full: null, about: null, state: "done", startedAt: 0, ms: 5, lines: null, seq: 0, ...over });
   const steps = [
-    step("a", { text: "npm test", full: "Run the card tests", ms: 12_000 }),
+    step("a", { text: "npm test", about: "Run the card tests", ms: 12_000 }),
     step("b", { text: "ls", state: "failed" }),
     step("c", { kind: "edit", text: "card.ts", full: "/work/src/card.ts" }),
     step("d", { kind: "message", text: "The card is done", ms: null }),
@@ -610,6 +611,15 @@ test("a command is laid out with one part per line, and only its space changes",
   assert.equal(layOutCommand("for f in *.ts; do wc -l $f; done"), "for f in *.ts; do wc -l $f;\ndone");
   for (const same of ["python3 - <<'EOF'\na = 1; b = 'it' && 2\nEOF\n", "echo $(ls; pwd) # it's; fine", "case x in a) b;; esac", "cat <<< 'a;b'", "echo a\\; b", "ls 'cut off; here…"]) assert.equal(layOutCommand(same), same);
   assert.equal(layOutCommand("cat <<EOF > a && cat a\nx; y\nEOF\nls; pwd"), "cat <<EOF > a && cat a\nx; y\nEOF\nls;\npwd");
+});
+
+test("a transcript line tells what its commands are for", () => {
+  const line = (...content: unknown[]) => JSON.stringify({ type: "assistant", message: { role: "assistant", content } });
+  const bash = { type: "tool_use", name: "Bash", input: { command: "ls", description: " List files " } };
+  assert.deepEqual(commandsOfLine(line({ type: "text", text: "x" }, bash, { ...bash, input: { command: "pwd" } })), [{ command: "ls", about: "List files" }]);
+  // A result that quotes one is not one.
+  assert.deepEqual(commandsOfLine(JSON.stringify({ type: "user", message: { content: '"Bash"' } })), []);
+  assert.deepEqual(commandsOfLine('{"Bash" cut'), []);
 });
 
 test("a step's or a watched run's time goes down to the second", () => {

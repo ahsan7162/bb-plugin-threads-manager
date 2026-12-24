@@ -498,6 +498,8 @@ export interface SubagentStep {
   text: string;
   /** The whole of it when `text` had to leave some out. */
   full: string | null;
+  /** What the subagent said a command is for; only its transcript has it. */
+  about: string | null;
   state: "running" | "done" | "failed";
   startedAt: number;
   /** Null while it runs, or when bb did not measure it. */
@@ -642,7 +644,7 @@ export function foldSubagentTrace(previous: SubagentTrace, id: string, events: r
       continue;
     }
     if (item.type === "agentMessage") {
-      if (item.text) steps.set(item.id, { id: item.id, kind: "message", icon: "MessageSquare", verb: "", text: item.text, full: null, state: "done", startedAt: at, ms: null, lines: null, seq });
+      if (item.text) steps.set(item.id, { id: item.id, kind: "message", icon: "MessageSquare", verb: "", text: item.text, full: null, about: null, state: "done", startedAt: at, ms: null, lines: null, seq });
       continue;
     }
     const done = type === "item/completed";
@@ -660,6 +662,7 @@ export function foldSubagentTrace(previous: SubagentTrace, id: string, events: r
       verb: kind === "image" ? "Viewed image" : verb,
       text,
       full: text === whole ? null : whole,
+      about: null,
       state: !done ? "running" : item.status === "failed" || item.status === "error" ? "failed" : "done",
       startedAt: started ?? at,
       // bb stores both ends of an image view at once: 0 is not a time it took.
@@ -712,7 +715,7 @@ export function matchesStep(step: SubagentStep, { kinds, failed, slow, query }: 
     (kinds.length === 0 || kinds.includes(step.kind)) &&
     (!failed || step.state === "failed") &&
     (!slow || (step.ms ?? 0) >= SLOW_MS) &&
-    matchesQuery(queryTokens(query), [step.verb, step.text, step.full])
+    matchesQuery(queryTokens(query), [step.about, step.verb, step.text, step.full])
   );
 }
 
@@ -742,6 +745,23 @@ export function modelOfLine(line: string): string | null {
     return (entry.type === "assistant" || entry.message?.role === "assistant") && typeof model === "string" && model !== "" ? model : null;
   } catch {
     return null;
+  }
+}
+
+/** The commands in a transcript line, each with what the agent said it is for. */
+export function commandsOfLine(line: string): { command: string; about: string }[] {
+  if (!line.includes('"Bash"')) return [];
+  try {
+    const content = (JSON.parse(line) as { message?: { content?: unknown } }).message?.content;
+    if (!Array.isArray(content)) return [];
+    return content.flatMap((part: { type?: unknown; name?: unknown; input?: { command?: unknown; description?: unknown } }) => {
+      const { command, description } = part?.input ?? {};
+      return part?.type === "tool_use" && part.name === "Bash" && typeof command === "string" && typeof description === "string" && description.trim() !== ""
+        ? [{ command, about: description.trim() }]
+        : [];
+    });
+  } catch {
+    return [];
   }
 }
 
