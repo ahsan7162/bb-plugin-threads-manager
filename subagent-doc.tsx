@@ -1,6 +1,6 @@
 // A subagent's report and its prompt, taken apart so you see at a glance what is in there: what it comes down to, a tile for each part that jumps to it, then the parts.
-import { useId, useRef, useState, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Markdown, experimental_copyToClipboard as copyToClipboard } from "@get-bb/plugin-sdk/app";
 import {
   asTyped,
   blocksOf,
@@ -67,7 +67,7 @@ export function Doc({ text, asIs = false, threadId, subagentId, steps }: { text:
   const verdicts = asIs ? [] : tally(sections.flatMap((section) => itemsOf(section.body)));
   return (
     <div className="flex flex-col gap-3">
-      <Lead title={lead?.title ?? (asIs ? "The job" : "In short")}>
+      <Lead title={lead?.title ?? (asIs ? "The job" : "In short")} action={<CopyButton text={text} what={asIs ? "prompt" : "report"} />}>
         {lead?.body ? <Body text={lead.body} asIs={asIs} colour={LOOKS.lead.colour} /> : null}
         <Bar parts={verdicts} />
       </Lead>
@@ -104,7 +104,7 @@ export function Doc({ text, asIs = false, threadId, subagentId, steps }: { text:
 }
 
 /** The first card: what it all comes down to. */
-function Lead({ title, children }: { title: string; children?: ReactNode }) {
+function Lead({ title, action, children }: { title: string; action?: ReactNode; children?: ReactNode }) {
   return (
     <section data-seen="" className="group/part relative overflow-hidden rounded-2xl border border-border bg-card px-4 py-4 @lg:px-6 @lg:py-5">
       <Aura className={LOOKS.lead.colour} />
@@ -112,6 +112,7 @@ function Lead({ title, children }: { title: string; children?: ReactNode }) {
         <div className="flex items-start gap-3">
           <Badge look={LOOKS.lead} />
           <h3 className="min-w-0 flex-1 self-center text-base leading-6 font-semibold tracking-tight text-balance @lg:text-lg">{title}</h3>
+          {action}
         </div>
         {children}
       </div>
@@ -303,5 +304,29 @@ function Bar({ parts }: { parts: readonly { id: string; n: number; label: string
         ))}
       </p>
     </div>
+  );
+}
+
+function CopyButton({ text, what }: { text: string; what: string }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = setTimeout(() => setCopied(null), 1_800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      onClick={() => void copyToClipboard({ text }).then(setCopied)}
+      className="relative flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-state-hover px-3 py-1.5 text-xs leading-4 font-medium transition-[background-color,scale] duration-150 hover:bg-state-active active:scale-94"
+    >
+      <Icon
+        key={String(copied)}
+        name={copied === null ? "Copy" : copied ? "Check" : "X"}
+        aria-hidden
+        className={cn("size-3.5", copied !== null && "animate-[tl-pop_360ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none", copied === true && "text-success-foreground", copied === false && "text-destructive-text")}
+      />
+      <span role="status">{copied === null ? <>Copy<span className="sr-only"> the {what}</span></> : copied ? "Copied" : "Couldn't copy"}</span>
+    </button>
   );
 }
