@@ -15,6 +15,7 @@ import {
   formatClock,
   formatDuration,
   inferRepo,
+  isSnoozed,
   laneOf,
   linkedPrUrls,
   matchesQuery,
@@ -28,6 +29,9 @@ import {
   prsKey,
   scanKeyOfPrsKey,
   shownSubagentState,
+  snoozeChoices,
+  snoozable,
+  splitSnoozed,
   summarizeAgents,
   threadIdOfRepoKey,
   toPullRequest,
@@ -45,7 +49,7 @@ const at = (y: number, m: number, d: number, h = 12, min = 0) =>
   new Date(y, m - 1, d, h, min).getTime();
 const NOW = at(2026, 10, 29, 9, 30);
 
-type TestThread = ListThread & AgentThread;
+type TestThread = ListThread & AgentThread & { experimental_statusChangedAt: number };
 function thread(id: string, extra: Partial<TestThread> = {}): TestThread {
   return {
     id,
@@ -58,6 +62,7 @@ function thread(id: string, extra: Partial<TestThread> = {}): TestThread {
     indicator: "none",
     hasPendingInteraction: false,
     isUnread: false,
+    experimental_statusChangedAt: 0,
     sectionId: null,
     isPinned: false,
     pinnedAt: null,
@@ -104,6 +109,7 @@ test("badgeSince: first sight uses the last status change, a change seen here us
 test("formatClock is local month, day and 24-hour time", () => {
   assert.equal(formatClock(at(2026, 11, 15, 1, 9)), "Nov 15, 01:09");
   assert.equal(formatClock(at(2026, 11, 15, 13, 45)), "Nov 15, 13:45");
+  assert.equal(formatClock(at(2026, 11, 15, 1, 9), at(2026, 11, 15, 13, 45)), "01:09");
 });
 
 test("pinned, then sections in server order, then date buckets", () => {
@@ -536,6 +542,57 @@ test("by status, a row sits in the most urgent state of its whole tree", () => {
     ],
   );
   assert.equal(laneOf(rest[0]!.nodes[0]!), "needs");
+});
+
+test("a snoozed row wakes on time, on news in its tree, and when asked something", () => {
+  const node = (threads: TestThread[]) => layoutOf(threads).rest.flatMap((g) => g.nodes)[0]!;
+  const quiet = node([thread("a")]);
+  assert.equal(isSnoozed(quiet, undefined, NOW), false);
+  assert.equal(isSnoozed(quiet, { at: NOW, until: NOW + 1 }, NOW), true);
+  assert.equal(isSnoozed(quiet, { at: NOW, until: NOW }, NOW), false);
+  assert.equal(isSnoozed(quiet, { at: NOW, until: null }, NOW + 1e12), true);
+  // Snoozed while running: stays away until the turn's end changes its status.
+  assert.equal(isSnoozed(node([thread("a", { status: "active" })]), { at: NOW, until: null }, NOW), true);
+  assert.equal(isSnoozed(node([thread("a", { experimental_statusChangedAt: NOW + 5 })]), { at: NOW, until: null }, NOW), false);
+  assert.equal(isSnoozed(node([thread("a", { hasPendingInteraction: true })]), { at: NOW, until: null }, NOW), false);
+  const withChild = node([thread("a"), thread("kid", { parentThreadId: "a", latestAttentionAt: NOW + 5 })]);
+  assert.equal(isSnoozed(withChild, { at: NOW, until: null }, NOW), false);
+});
+
+test("splitSnoozed takes the whole row out, children included, soonest back first", () => {
+  const all = layoutOf([thread("a"), thread("kid", { parentThreadId: "a" }), thread("b"), thread("c")], "date");
+  const { layout, snoozed } = splitSnoozed(
+    all,
+    { a: { at: NOW, until: null }, b: { at: NOW, until: NOW + 10 }, gone: { at: NOW, until: null } },
+    NOW,
+  );
+  assert.deepEqual(snoozed.map((n) => n.thread.id), ["b", "a"]);
+  assert.deepEqual(snoozed[1]!.children.map((n) => n.thread.id), ["kid"]);
+  assert.deepEqual(layout.rest.map((g) => g.nodes.map((n) => n.thread.id)), [["c"]]);
+});
+
+test("only a top row with nothing waiting on you under it can be snoozed", () => {
+  const asks = { hasPendingInteraction: true };
+  const ids = snoozable([
+    thread("calm"),
+    thread("calmKid", { parentThreadId: "calm" }),
+    thread("asks", asks),
+    thread("top"),
+    thread("mid", { parentThreadId: "top" }),
+    thread("deep", { parentThreadId: "mid", ...asks }),
+    thread("filed", { sectionId: "s1" }),
+    thread("pinnedKid", { parentThreadId: "top", isPinned: true }),
+  ]);
+  assert.deepEqual([...ids].sort(), ["calm", "filed", "pinnedKid"]);
+});
+
+test("snooze choices land at 09:00, and Monday is never today", () => {
+  const monday = (now: number) => new Date(snoozeChoices(now).find((c) => c.id === "monday")!.until!);
+  // 2026-10-29 is a Thursday; 2026-11-02 and 2026-11-09 are Mondays, 2026-11-01 a Sunday.
+  assert.equal(monday(NOW).getTime(), at(2026, 11, 2, 9));
+  assert.equal(monday(at(2026, 11, 2)).getTime(), at(2026, 11, 9, 9));
+  assert.equal(monday(at(2026, 11, 1)).getTime(), at(2026, 11, 2, 9));
+  assert.equal(snoozeChoices(NOW).find((c) => c.id === "tomorrow")!.until, at(2026, 10, 30, 9));
 });
 
 test("search needs every word, in any field", () => {

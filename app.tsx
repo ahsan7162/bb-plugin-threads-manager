@@ -1,6 +1,6 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
-// Pinned, then your custom sections, then the rest by date, project/repo or status.
-// The peek card and the list's motion have files of their own.
+// Pinned, then your custom sections, then the rest by date, project/repo or status, then what
+// is snoozed. The peek card, dragging, snoozing and the list's motion have files of their own.
 import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
@@ -47,6 +47,7 @@ import {
   rowBadge,
   scanKeyOfPrsKey,
   shownSubagentState,
+  splitSnoozed,
   subagentsCanRun,
   summarizeAgents,
   threadIdOfRepoKey,
@@ -55,6 +56,7 @@ import {
   type RowBadge,
   type AgentSummary,
   type GroupBy,
+  type Snooze,
   type Subagent,
   type SubagentState,
   type TreeNode,
@@ -74,6 +76,7 @@ import {
 import { Peek } from "./peek";
 import { ProviderBadge } from "./provider-badge";
 import { StepPoller, useStep } from "./live-step";
+import { SnoozeMenu, backLabel, snoozeAction, useSnoozeActions, useSnoozes } from "./snooze";
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
@@ -220,6 +223,11 @@ interface ListContext {
   toggleFold: (key: string) => void;
   /** Render time, for each row's activity age. */
   now: number;
+  /** The snooze a row on the shelf is under; null for every other row. */
+  snoozeOf: (thread: PluginSidebarThread) => Snooze | null;
+  canSnooze: (threadId: string) => boolean;
+  snooze: (threadIds: readonly string[], until: number | null) => void;
+  wake: (threadIds: readonly string[]) => void;
   archive: (threadIds: readonly string[]) => void;
   /** Search words, marked in each title. */
   tokens: readonly string[];
@@ -253,8 +261,11 @@ function OrganizerList({
   /** The status bucket the list is narrowed to; not kept across reloads. */
   const [focus, setFocus] = useState<string | null>(null);
   const [compact, setCompact] = useLocalState<boolean>("compact", false, isBoolean);
+  const [snoozedOpen, setSnoozedOpen] = useLocalState<boolean>("snoozedOpen", false, isBoolean);
   const [query, setQuery] = useState("");
   const [peeked, setPeeked] = useState<string | null>(null);
+  const snoozes = useSnoozes();
+  const { canSnooze, snooze, wake } = useSnoozeActions();
   const { requestArchive } = useThreadRequests();
   const list = useRef<HTMLDivElement>(null);
   const glow = useRef<HTMLDivElement>(null);
@@ -370,6 +381,10 @@ function OrganizerList({
     toggleFold: (key) =>
       setUnfolded((keys) => (keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key])),
     now: Date.now(),
+    snoozeOf: (thread) => (away.has(thread.id) ? (snoozes[thread.id] ?? null) : null),
+    canSnooze,
+    snooze,
+    wake,
     archive: (ids) => {
       void requestArchive(ids).catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Couldn't archive" }));
     },
@@ -378,6 +393,15 @@ function OrganizerList({
     peek: isCompactViewport ? null : (threadId) => setPeeked((id) => (id === threadId ? null : threadId)),
   };
   const layoutOptions = { now: context.now, groupBy, labelOf: context.labelOf };
+  // Snoozed rows leave the layout after it is built, so their agents go with them.
+  const { layout: awakeLayout, snoozed } = splitSnoozed(buildLayout(visible, sections, layoutOptions), snoozes, context.now);
+  const away = new Set(threadsIn(snoozed).map((t) => t.id));
+  // A snooze that ended (its time came, or news did) is dropped, so menus stop offering to end it.
+  const endedSnoozes = visible.filter((t) => snoozes[t.id] !== undefined && !away.has(t.id)).map((t) => t.id).join("\n");
+  useEffect(() => {
+    if (endedSnoozes) wake(endedSnoozes.split("\n"));
+  }, [endedSnoozes, wake]);
+  const awake = looked.filter((t) => !away.has(t.id));
   // What wants a look, one bucket per thread by bb's indicator (workflow agents report through their owner).
   const stats = [
     { key: "needs", label: "need you", icon: "CircleQuestion", className: "text-warning-text", kinds: ["waiting-for-input"] },
@@ -388,13 +412,15 @@ function OrganizerList({
     .map((stat) => {
       const match = (t: PluginSidebarThread) =>
         stat.kinds ? stat.kinds.includes(t.indicator) : t.isUnread && !BUCKETED.has(t.indicator);
-      return { ...stat, match, n: looked.filter(match).length };
+      return { ...stat, match, n: awake.filter(match).length };
     })
     .filter((stat) => stat.n > 0);
   // A focus whose last thread left clears itself, so the list never sticks on an empty filter.
   const focused = stats.find((stat) => stat.key === focus) ?? null;
-  const layout = buildLayout(focused ? visible.filter(focused.match) : visible, sections, layoutOptions);
-  // A search looks everywhere, folded and nested threads included, and lists what it finds flat.
+  const layout = focused
+    ? buildLayout(visible.filter((t) => focused.match(t) && !away.has(t.id)), sections, layoutOptions)
+    : awakeLayout;
+  // A search looks everywhere, folded, nested and snoozed threads included, and lists what it finds flat.
   const find = (words: readonly string[]) =>
     looked
       .filter((t) =>
@@ -501,7 +527,7 @@ function OrganizerList({
     });
 
   // Questions first, then failures, then unread results, whatever is folded or filtered.
-  const upNext = nextAttention(looked, activeThreadId);
+  const upNext = nextAttention(awake, activeThreadId);
   const goNext = () => {
     if (!upNext) return;
     navigate.toThread(upNext.id);
@@ -655,7 +681,7 @@ function OrganizerList({
             />
           ))}
           <span
-            style={{ flexGrow: Math.max(looked.length - stats.reduce((n, stat) => n + stat.n, 0), 0) }}
+            style={{ flexGrow: Math.max(awake.length - stats.reduce((n, stat) => n + stat.n, 0), 0) }}
             className="rounded-full bg-border transition-[flex-grow] duration-300 ease-out motion-reduce:transition-none"
           />
         </div>
@@ -757,6 +783,16 @@ function OrganizerList({
                   : undefined,
             }),
           )}
+          {snoozed.length > 0 && !focused ? (
+            <GroupView
+              id="snoozed"
+              label="Snoozed"
+              nodes={snoozed}
+              collapsed={snoozedOpen ? [] : ["snoozed"]}
+              toggle={() => setSnoozedOpen(!snoozedOpen)}
+              context={context}
+            />
+          ) : null}
         </>
       )}
       {visible.length === 0 ? (
@@ -1139,6 +1175,7 @@ function Row({
   const { hasUnsubmittedDraft } = useSidebarThreadDraft(thread.id);
   const shortcut = useSidebarThreadShortcut(thread.id);
   const step = useStep(badge?.tone === "running" ? thread.id : null);
+  const snoozed = context.snoozeOf(thread);
   const active = thread.id === context.activeThreadId;
   const justFinished = badge?.tone === "success" && context.now - since < FINISH_MS;
   // The buttons mount on first hover or focus: on every row at once they made a long list slow.
@@ -1220,6 +1257,8 @@ function Row({
                 <kbd className="rounded border border-border bg-background px-1 font-mono leading-4 text-foreground animate-in fade-in zoom-in-90 duration-100">
                   {shortcut.label}
                 </kbd>
+              ) : snoozed ? (
+                <span title={`Snoozed ${backLabel(snoozed.until)}`}>{snoozed.until === null ? "on news" : formatClock(snoozed.until)}</span>
               ) : badge ? (
                 <StatePill badge={badge} since={since} />
               ) : (
@@ -1351,13 +1390,16 @@ function RowActions({
   requestRename: () => void;
 }) {
   const sdk = useSdk();
+  const snoozed = context.snoozeOf(thread) !== null;
   const failed = (error: unknown) => showErrorToast({ error, fallbackMessage: "That didn't work" });
   return (
     <div
       data-row-actions=""
       className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100"
     >
-      {badge?.tone === "running" ? (
+      {snoozed ? (
+        <HeaderButton icon="BellDot" label="Wake now" className="rounded-md p-1" tabIndex={-1} onClick={() => context.wake([thread.id])} />
+      ) : badge?.tone === "running" ? (
         <HeaderButton
           icon="Square"
           label="Stop"
@@ -1372,6 +1414,11 @@ function RowActions({
           className="rounded-md p-1"
           tabIndex={-1}
           onClick={() => void sdk.threads.retry({ threadId: thread.id }).catch(failed)}
+        />
+      ) : context.canSnooze(thread.id) ? (
+        <SnoozeMenu
+          onPick={(until) => context.snooze([thread.id], until)}
+          trigger={<HeaderButton icon="Clock" label="Snooze" className="rounded-md p-1 @max-[14rem]/list:hidden" tabIndex={-1} />}
         />
       ) : null}
       {context.peek ? (
@@ -1797,7 +1844,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadList({
     id: "organizer",
     title: "Thread organizer",
-    description: "Pinned, your sections, then threads by date, project or status, with search, peek and reply.",
+    description: "Pinned, your sections, then threads by date, project or status, with search, snooze, peek and reply.",
     component: OrganizerList,
   });
   app.slots.experimental_tab({
@@ -1808,6 +1855,7 @@ export default definePluginApp((app) => {
     component: SubagentTab,
   });
   app.slots.experimental_threadAction(openSubagentAction);
+  app.slots.experimental_threadAction(snoozeAction);
   app.commands.register({
     id: "search",
     title: "Search threads in the sidebar",

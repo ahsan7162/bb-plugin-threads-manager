@@ -226,6 +226,79 @@ export function laneOf<T extends ListThread>(node: TreeNode<T>): Lane {
   return node.thread.isUnread ? "unread" : "idle";
 }
 
+/** When a thread was put away, and when it comes back; null `until` means "when it has news". */
+export interface Snooze {
+  at: number;
+  until: number | null;
+}
+/** The fields a snooze reads; bb's PluginSidebarThread satisfies it. */
+export interface SnoozeThread extends ListThread {
+  experimental_statusChangedAt: number;
+}
+
+/**
+ * Whether a snoozed row stays put away. It comes back at its time, or early when it or anything
+ * under it changed state, got a result or needs you after it was snoozed.
+ */
+export function isSnoozed<T extends SnoozeThread>(node: TreeNode<T>, snooze: Snooze | undefined, now: number): boolean {
+  if (snooze === undefined || (snooze.until !== null && now >= snooze.until)) return false;
+  const quiet = ({ thread, ...rest }: TreeNode<T>): boolean =>
+    agentState(thread) !== "needs" &&
+    Math.max(thread.latestAttentionAt, thread.experimental_statusChangedAt) <= snooze.at &&
+    agentNodes({ thread, ...rest }).every(quiet);
+  return quiet(node);
+}
+
+/**
+ * The rows a snooze would hold. An agent goes away with the row it sits under, never alone, and a
+ * row is back at once while it or anything under it needs you.
+ */
+export function snoozable<T extends ListThread>(threads: readonly T[]): Set<string> {
+  const { pinned, rest } = buildLayout(threads, [], { now: 0, groupBy: "date", labelOf: () => "" });
+  const asks = (node: TreeNode<T>): boolean => agentState(node.thread) === "needs" || agentNodes(node).some(asks);
+  return new Set([...pinned, ...rest.flatMap((g) => g.nodes)].filter((node) => !asks(node)).map((node) => node.thread.id));
+}
+
+/** Moves snoozed rows, with everything under them, out of their groups; soonest back first. */
+export function splitSnoozed<T extends SnoozeThread>(
+  layout: Layout<T>,
+  snoozes: Readonly<Record<string, Snooze>>,
+  now: number,
+): { layout: Layout<T>; snoozed: TreeNode<T>[] } {
+  const snoozed: TreeNode<T>[] = [];
+  const awake = (nodes: TreeNode<T>[]) =>
+    nodes.filter((node) => {
+      if (!isSnoozed(node, snoozes[node.thread.id], now)) return true;
+      snoozed.push(node);
+      return false;
+    });
+  const next: Layout<T> = {
+    pinned: awake(layout.pinned),
+    sections: layout.sections.map((group) => ({ ...group, nodes: awake(group.nodes) })),
+    rest: layout.rest.map((group) => ({ ...group, nodes: awake(group.nodes) })).filter((group) => group.nodes.length > 0),
+  };
+  const back = (node: TreeNode<T>) => snoozes[node.thread.id]?.until ?? Infinity;
+  // Infinity - Infinity is NaN, so rows without a time compare equal explicitly.
+  return { layout: next, snoozed: snoozed.sort((a, b) => (back(a) === back(b) ? 0 : back(a) - back(b))) };
+}
+
+/** What the snooze menus offer. Days step with setDate, so 09:00 stays 09:00 across DST. */
+export function snoozeChoices(now: number): { id: string; label: string; until: number | null }[] {
+  const nineIn = (days: number) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() + days);
+    date.setHours(9, 0, 0, 0);
+    return date.getTime();
+  };
+  const toMonday = (8 - new Date(now).getDay()) % 7 || 7;
+  return [
+    { id: "hour", label: "For 1 hour", until: now + 3_600_000 },
+    { id: "tomorrow", label: "Until tomorrow, 09:00", until: nineIn(1) },
+    { id: "monday", label: "Until Monday, 09:00", until: nineIn(toMonday) },
+    { id: "news", label: "Until it has news", until: null },
+  ];
+}
+
 /** The words of a search, lower case. */
 export const queryTokens = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
 /** Whether every word shows up somewhere in the fields (title, project, branch, "#412"). */
@@ -608,8 +681,11 @@ const CLOCK = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
   hourCycle: "h23",
 });
-/** Local time as "Nov 15, 01:09". */
-export const formatClock = (at: number) => CLOCK.format(at);
+/** Local time as "Nov 15, 01:09", or just "01:09" when that is today. */
+export function formatClock(at: number, now = Date.now()): string {
+  const text = CLOCK.format(at);
+  return new Date(at).toDateString() === new Date(now).toDateString() ? text.slice(-5) : text;
+}
 
 /** The fold key of a row that has agents under it. */
 export const foldKey = (threadId: string) => `thread:${threadId}`;

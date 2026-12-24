@@ -27,6 +27,7 @@ import {
   type ActivityItem,
   type CommandResult,
   type RawPullRequest,
+  type Snooze,
   type Subagent,
   type SubagentEvent,
   type SubagentTrace,
@@ -489,7 +490,30 @@ export default async function plugin(bb: BbPluginApi) {
     return new Map(urls.map((url) => [url, prStates.get(url)!.pr]));
   }
 
+  // One row per thread, so two snoozes at once cannot overwrite each other.
+  const SNOOZE = "snooze:";
+  bb.events.on("thread.deleted", ({ thread }) => bb.storage.kv.delete(SNOOZE + thread.id));
+
   bb.rpc.register(rpcContract, {
+    snoozes: async () => {
+      const result: Record<string, Snooze> = {};
+      for (const key of await bb.storage.kv.list(SNOOZE)) {
+        const snooze = await bb.storage.kv.get<Snooze>(key);
+        if (snooze) result[key.slice(SNOOZE.length)] = snooze;
+      }
+      return result;
+    },
+    snooze: async ({ threadIds, until }) => {
+      const at = Date.now();
+      for (const id of threadIds) await bb.storage.kv.set(SNOOZE + id, { at, until } satisfies Snooze);
+      bb.rpc.experimental_invalidate(["snoozes"]);
+      return {};
+    },
+    wake: async ({ threadIds }) => {
+      for (const id of threadIds) await bb.storage.kv.delete(SNOOZE + id);
+      bb.rpc.experimental_invalidate(["snoozes"]);
+      return {};
+    },
     steps: async ({ keys }) => {
       const stepOf = async (key: string): Promise<string | null> => {
         const threadId = scanKeyOfPrsKey(key);

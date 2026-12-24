@@ -39,7 +39,25 @@ const subagentSchema = z.object({
   durationMs: z.number().nullable(),
 });
 
+const threadIdsSchema = z.array(z.string().regex(/^thr_[A-Za-z0-9]+$/)).min(1).max(200);
+const snoozeSchema = z.object({ at: z.number(), until: z.number().nullable() });
+
 export const rpcContract = defineRpcContract({
+  /** Every snoozed thread by id. Kept on the server, so a snooze holds on every device. */
+  snoozes: {
+    input: z.object({}),
+    output: z.record(z.string(), snoozeSchema),
+    tags: () => ["snoozes"],
+  },
+  /** Puts threads away until a time, or until they have news (null). */
+  snooze: {
+    input: z.object({ threadIds: threadIdsSchema, until: z.number().nullable() }),
+    output: z.object({}),
+  },
+  wake: {
+    input: z.object({ threadIds: threadIdsSchema }),
+    output: z.object({}),
+  },
   /** Keys are "<running thread id>~<tick>"; each answer is what that thread is doing now. */
   steps: {
     input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }),
