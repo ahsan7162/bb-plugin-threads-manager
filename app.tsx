@@ -1,6 +1,6 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
 // Pinned, then your custom sections, then the rest by date, project/repo or status.
-// The list's motion has a file of its own.
+// The peek card and the list's motion have files of their own.
 import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
@@ -71,6 +71,7 @@ import {
   subagentStore,
   useIsClaudeThread,
 } from "./subagent-tab";
+import { Peek } from "./peek";
 import { ProviderBadge } from "./provider-badge";
 import { StepPoller, useStep } from "./live-step";
 import { Icon } from "@/components/ui/icon";
@@ -222,6 +223,10 @@ interface ListContext {
   archive: (threadIds: readonly string[]) => void;
   /** Search words, marked in each title. */
   tokens: readonly string[];
+  /** The thread the peek card shows. */
+  peeked: string | null;
+  /** Null on a phone, where the card has no room beside the list. */
+  peek: ((threadId: string) => void) | null;
 }
 
 /** The threads in some rows, everything nested under them included. */
@@ -231,7 +236,9 @@ const threadsIn = (nodes: readonly TreeNode<PluginSidebarThread>[]): PluginSideb
 function OrganizerList({
   activeThreadId,
   activeProjectId,
+  isCompactViewport,
   onNavigate,
+  experimental_scrollElement: scroller,
 }: PluginThreadListProps) {
   const { status, threads, projects, sections } = useSidebarThreads();
   // Note every thread's badge as it changes, drawn or not, so a row first drawn mid-run counts from its start.
@@ -247,6 +254,7 @@ function OrganizerList({
   const [focus, setFocus] = useState<string | null>(null);
   const [compact, setCompact] = useLocalState<boolean>("compact", false, isBoolean);
   const [query, setQuery] = useState("");
+  const [peeked, setPeeked] = useState<string | null>(null);
   const { requestArchive } = useThreadRequests();
   const list = useRef<HTMLDivElement>(null);
   const glow = useRef<HTMLDivElement>(null);
@@ -366,6 +374,8 @@ function OrganizerList({
       void requestArchive(ids).catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Couldn't archive" }));
     },
     tokens,
+    peeked,
+    peek: isCompactViewport ? null : (threadId) => setPeeked((id) => (id === threadId ? null : threadId)),
   };
   const layoutOptions = { now: context.now, groupBy, labelOf: context.labelOf };
   // What wants a look, one bucket per thread by bb's indicator (workflow agents report through their owner).
@@ -519,9 +529,12 @@ function OrganizerList({
     };
   }, []);
 
+  const peekedThread = peeked ? looked.find((t) => t.id === peeked) : undefined;
+  const rowElement = (threadId: string) => list.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(threadId)}"]`) ?? null;
+  const peekAnchor = peekedThread ? rowElement(peekedThread.id) : null;
   const focusRow = (threadId: string | undefined) =>
     list.current?.querySelector<HTMLElement>(`a[data-sidebar-thread-id="${CSS.escape(threadId ?? "")}"]`)?.focus();
-  // Up and Down walk the rows (from the search field too).
+  // Up and Down walk the rows (from the search field too), Space peeks.
   const onKeyDown = (event: KeyboardEvent) => {
     const onRow = (event.target as HTMLElement).dataset.sidebarThreadId;
     const inSearch = event.target === searchField.current;
@@ -533,6 +546,9 @@ function OrganizerList({
       event.preventDefault();
       if (to < 0) searchField.current?.focus();
       else focusRow(order[to]);
+    } else if (onRow && event.key === " " && context.peek) {
+      event.preventDefault();
+      context.peek(onRow);
     }
   };
 
@@ -751,6 +767,29 @@ function OrganizerList({
       ) : null}
 
       <StepPoller threadIds={runningIds} />
+      {peekedThread && peekAnchor ? (
+        <Peek
+          thread={peekedThread}
+          place={[context.labelOf(peekedThread), peekedThread.environment?.branchName].filter(Boolean).join(" · ")}
+          tile={<StatusIcon thread={peekedThread} />}
+          pullRequests={
+            context.prsOf(peekedThread).length > 0 ? (
+              <div className="flex flex-col gap-0.5 border-t border-border p-1">
+                {context.prsOf(peekedThread).slice(0, PR_PAGE).map((pr) => (
+                  <PrCardItem key={pr.url} pr={pr} myPrs={myPrs} onNavigate={onNavigate} />
+                ))}
+              </div>
+            ) : null
+          }
+          anchor={peekAnchor}
+          scroller={scroller}
+          onNavigate={onNavigate}
+          onClose={() => {
+            setPeeked(null);
+            focusRow(peekedThread.id);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1130,6 +1169,7 @@ function Row({
               : badge?.tone === "error"
                 ? "border-transparent bg-destructive-text/6"
                 : "border-transparent",
+          context.peeked === thread.id && "border-border bg-state-hover",
           ROW_ENTER,
         )}
         style={{ ["--stagger" as string]: staggerOf(index) }}
@@ -1298,7 +1338,7 @@ function SearchField({
   );
 }
 
-/** A row's buttons: what its state calls for, archive, then bb's whole menu. A narrow list keeps those the menu lacks. */
+/** A row's buttons: what its state calls for, peek, archive, then bb's whole menu. A narrow list keeps those the menu lacks. */
 function RowActions({
   thread,
   badge,
@@ -1332,6 +1372,17 @@ function RowActions({
           className="rounded-md p-1"
           tabIndex={-1}
           onClick={() => void sdk.threads.retry({ threadId: thread.id }).catch(failed)}
+        />
+      ) : null}
+      {context.peek ? (
+        <HeaderButton
+          icon="Eye"
+          label="Peek and reply (Space)"
+          data-peek-button=""
+          aria-expanded={context.peeked === thread.id}
+          className="rounded-md p-1"
+          tabIndex={-1}
+          onClick={() => context.peek?.(thread.id)}
         />
       ) : null}
       <HeaderButton icon="Archive" label="Archive" className="rounded-md p-1 @max-[14rem]/list:hidden" tabIndex={-1} onClick={() => context.archive([thread.id])} />
@@ -1746,7 +1797,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadList({
     id: "organizer",
     title: "Thread organizer",
-    description: "Pinned, your sections, then threads by date, project or status, with search.",
+    description: "Pinned, your sections, then threads by date, project or status, with search, peek and reply.",
     component: OrganizerList,
   });
   app.slots.experimental_tab({
