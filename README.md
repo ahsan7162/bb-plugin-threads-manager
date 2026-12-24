@@ -111,16 +111,29 @@ A replacement for bb's sidebar thread list.
   by kind (shell commands, code changes, files read, images, tool calls,
   failures) and as tall as the step took. Point at a bar to read it, click it
   to go to that step, or click a kind to see only those. Then come its
-  **Report** (shown first once there is one), its **Steps** and its
-  **Prompt**. While it runs the page reads again every 5 seconds, and a report
-  that comes in marks its tab with a dot instead of moving you. To see one
-  beside its thread's chat instead, open **Subagents** from the panel's **+**
-  menu, or use **Open subagent** in the open thread's menu, which opens it in
-  a side-panel tab. Registering the page adds a Subagent icon to the
-  navigation rail. Steps, messages and the report come from the thread's
-  history. The prompt is not in it: `server.ts` reads it, read-only, from the
-  first line of Claude Code's transcript under `~/.claude/projects/`, so it is
-  missing for a thread that ran on another machine.
+  **Report** (shown first once there is one), the **Files** it changed, its
+  **Steps** and its **Prompt**. While it runs the page reads again every 5
+  seconds, and a report that comes in marks its tab with a dot instead of
+  moving you. To see one beside its thread's chat instead, open **Subagents**
+  from the panel's **+** menu, or use **Open subagent** in the open thread's
+  menu, which opens it in a side-panel tab. Registering the page adds a
+  Subagent icon to the navigation rail. Steps, messages and the report come
+  from the thread's history. The prompt is not in it: `server.ts` reads it,
+  read-only, from Claude Code's transcript under `~/.claude/projects/`, so it
+  is missing for a thread that ran on another machine.
+- **Report, prompt and files:** each opens into its parts. On top is what it
+  comes down to, then a tile per part, coloured by what it is about (tasks,
+  checks, files, images, decisions for you), with how much is in it; click one
+  to jump there. The parts are the text's own headings, or its bold lines or
+  "Label:" lines when it has none, and nothing is left out. A list item whose
+  first, bold words say "done", "partial" or "skipped" gets that mark, and the
+  marks add up in a bar on top; it is never guessed from the rest of the text.
+  Images the report names show under it when the subagent looked at them.
+  **Copy** takes the whole report or prompt as it was written.
+
+  **Files** has every file the subagent edited, with its lines in and out and
+  all its diffs together. Files that a shell command wrote are not among them,
+  because bb stores no diff for those.
 - **Subagent steps:** they read as a timeline. Each message the subagent wrote
   opens a stretch, with the steps it then took and their times. The bar on top
   stays in view: pick one or more kinds (shell commands, code changes, files
@@ -133,11 +146,11 @@ A replacement for bb's sidebar thread list.
 
   An edit shows its diff and an image it looked at shows as a thumbnail (click
   it to enlarge). Each is read on its own once it stays on screen, so folded
-  and filtered-out steps cost nothing. Images are read from the thread's
-  machine as they are now: one saved again after the subagent looked at it
-  says "Changed since", and a deleted one can't be shown. Claude Code's edits
-  don't record where in the file they were, so only new files have line
-  numbers.
+  and filtered-out steps cost nothing. An image is the one the subagent saw,
+  from the same transcript as the prompt, also when its file has changed or is
+  gone. On another machine it is read from the file as it is now: one saved
+  again since says "Changed since". Claude Code's edits don't record where in
+  the file they were, so only new files have line numbers.
 
   Click a command to read it with one part per line, coloured as code, and
   what it printed (the last 20,000 characters); one that failed is already
