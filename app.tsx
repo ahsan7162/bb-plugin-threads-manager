@@ -1,5 +1,6 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
 // Pinned, then your custom sections, then the rest by date, project/repo or status.
+// The list's motion has a file of its own.
 import { useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type ReactNode,  } from "react";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
@@ -23,6 +24,7 @@ import {
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { githubPrStatus, rpcContract, type PullRequest } from "./contract";
+import { useListMotion } from "./motion";
 import {
   agentNodes,
   badgeSince,
@@ -233,6 +235,9 @@ function OrganizerList({
   const [focus, setFocus] = useState<string | null>(null);
   const [compact, setCompact] = useLocalState<boolean>("compact", false, isBoolean);
   const { requestArchive } = useThreadRequests();
+  const list = useRef<HTMLDivElement>(null);
+  const glow = useRef<HTMLDivElement>(null);
+  const motion = useListMotion(list, glow);
 
   // Workflow agents are hidden threads; they show under the thread that started them.
   const visible = useMemo(
@@ -468,9 +473,18 @@ function OrganizerList({
   const quiet = stats.length === 0;
   return (
     <div
+      ref={list}
+      {...motion}
       data-compact={compact ? "" : undefined}
       className="group/list @container/list relative flex flex-col gap-5 px-2 pb-4 text-sm"
     >
+      {/* The hover highlight: one shape that travels between rows. motion.ts moves it. */}
+      <div
+        ref={glow}
+        aria-hidden
+        style={{ opacity: 0 }}
+        className="pointer-events-none absolute top-0 left-0 rounded-lg bg-state-hover transition-[transform,width,height,opacity] duration-150 ease-out motion-reduce:transition-none"
+      />
       <div className="sticky top-0 z-20 -mx-2 flex flex-col gap-2.5 bg-sidebar px-2 pt-1 pb-2">
         <div className="flex flex-wrap items-center gap-1 px-1">
           <div
@@ -656,7 +670,7 @@ function GroupView({ id, label, nodes, collapsed, toggle, context, empty, newThr
           }}
         />
       ) : (
-        <div className="group/header relative flex h-7 items-center gap-2 px-2">
+        <div data-glide={`group:${id}`} className="group/header relative flex h-7 items-center gap-2 px-2">
           <button
             type="button"
             onClick={() => toggle(id)}
@@ -974,6 +988,7 @@ function Row({
     >
       <div
         data-row={thread.id}
+        data-glide={thread.id}
         onPointerEnter={arm}
         onFocus={arm}
         className={cn(
@@ -988,7 +1003,7 @@ function Row({
               ? "border-transparent bg-warning-text/8"
               : badge?.tone === "error"
                 ? "border-transparent bg-destructive-text/6"
-                : "border-transparent hover:bg-state-hover",
+                : "border-transparent",
           ROW_ENTER,
         )}
         style={{ ["--stagger" as string]: staggerOf(index) }}
