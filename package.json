@@ -24,9 +24,9 @@
     "screenshots": [
       "./screenshots/1-cover.png",
       "./screenshots/2-states.png",
-      "./screenshots/3-prs.png",
-      "./screenshots/4-agents.png",
-      "./screenshots/5-subagent.png",
+      "./screenshots/3-peek.png",
+      "./screenshots/4-prs.png",
+      "./screenshots/5-agents.png",
       "./screenshots/6-organize.png"
     ]
   },
