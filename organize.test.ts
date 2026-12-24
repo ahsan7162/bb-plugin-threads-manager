@@ -11,6 +11,7 @@ import {
   dateBucket,
   dropWrites,
   foldPathTo,
+  asPatch,
   chaptersOf,
   foldSubagentTrace,
   foldSubagents,
@@ -570,6 +571,18 @@ test("steps are filtered by any of the kinds picked, then narrowed by failed, sl
     ["abcd", "cd", "b", "", "a", "acd", "c", "a"],
   );
   assert.deepEqual([isFiltering(ALL_STEPS), isFiltering({ ...ALL_STEPS, query: "  " }), isFiltering({ ...ALL_STEPS, slow: true })], [false, false, true]);
+});
+
+test("a stored edit becomes a patch: it gets the @@ line it lacks, and keeps one it has", () => {
+  assert.deepEqual(asPatch("--- a/x.ts\n+++ b/x.ts\n-old\n+new\n+more\n"), { patch: "--- a/x.ts\n+++ b/x.ts\n@@ -1,1 +1,2 @@\n-old\n+new\n+more\n", placed: false });
+  assert.deepEqual(asPatch("--- /dev/null\n+++ b/x.ts\n+one\n+two"), { patch: "--- /dev/null\n+++ b/x.ts\n@@ -0,0 +1,2 @@\n+one\n+two\n", placed: true });
+  assert.equal(asPatch("--- /dev/null\n+++ b/empty.ts\n").patch, "--- /dev/null\n+++ b/empty.ts\n@@ -0,0 +0,0 @@\n");
+  // Lines only put in say nothing about where in the file they went.
+  assert.equal(asPatch("--- a/x.ts\n+++ b/x.ts\n+import y;\n").placed, false);
+  // A removed line that starts with dashes is not a header.
+  assert.equal(asPatch("--- sql comment\n+-- better\n").patch, "@@ -1,1 +1,1 @@\n--- sql comment\n+-- better\n");
+  const placed = "--- a/x\n+++ b/x\n@@ -4 +4 @@\n-a\n+b\n";
+  assert.deepEqual(asPatch(placed), { patch: placed, placed: true });
 });
 
 test("a step's or a watched run's time goes down to the second", () => {

@@ -456,7 +456,7 @@ function SubagentDetail({
           steps.length > 0 && !steps.some((step) => matchesStep(step, filter)) ? (
             <Nothing title="No steps match" text="Pick fewer filters, or try another word." />
           ) : steps.length > 0 ? (
-            <StepList key={String(isFiltering(filter))} steps={steps} filter={filter} target={target} />
+            <StepList key={String(isFiltering(filter))} threadId={threadId} subagentId={agent.id} steps={steps} filter={filter} target={target} />
           ) : (
             <Nothing title={running ? "No steps yet" : "No steps"} text={running ? "The first one shows here in a moment." : "bb has none stored for this subagent."} />
           )

@@ -131,6 +131,20 @@ export const rpcContract = defineRpcContract({
       report: z.string().nullable(),
     }),
   },
+  /** What one step looked at or changed, read when it is on screen: an image, or the diffs of an edit. */
+  stepContent: {
+    input: z.object({
+      threadId: z.string().regex(/^thr_[A-Za-z0-9]+$/),
+      subagentId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+      stepId: z.string().min(1).max(200),
+    }),
+    output: z.object({
+      /** `src` is a data URL, null when it can't be shown; `note` says why, or that the file is newer than the step. */
+      image: z.object({ src: z.string().nullable(), note: z.enum(["missing", "unsupported", "too-large", "changed"]).nullable() }).nullable(),
+      /** `placed`: its line numbers are the file's. `cut`: too long to send whole. */
+      changes: z.array(z.object({ path: z.string(), patch: z.string(), placed: z.boolean(), cut: z.boolean() })),
+    }),
+  },
 });
 
 /** The part of bundled GitHub PR Status's `pullRequests` method this list reads. */

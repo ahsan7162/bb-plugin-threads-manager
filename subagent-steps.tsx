@@ -6,6 +6,7 @@ import { ALL_STEPS, chaptersOf, formatTook, isFiltering, matchesStep, type StepC
 import { Elapsed } from "./live-step";
 import { rise } from "./hover-card";
 import { SPRING } from "./motion";
+import { StepContent } from "./step-content";
 import { REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -216,10 +217,14 @@ export function StepFilters({ steps, filter, onFilter }: { steps: readonly Subag
 
 /** Mount it anew when filtering starts or stops. `target`: the step to show, picked on the strip; a new object each time, so the same one can be picked again. */
 export function StepList({
+  threadId,
+  subagentId,
   steps,
   filter,
   target,
 }: {
+  threadId: string;
+  subagentId: string;
   steps: readonly SubagentStep[];
   filter: StepFilter;
   target: { id: string } | null;
@@ -231,7 +236,7 @@ export function StepList({
   return (
     <ol className="flex flex-col">
       {chapters.map((chapter, i) => (
-        <Chapter key={chapter.id} chapter={chapter} whole={isFiltering(filter)} target={target} index={i} last={i === chapters.length - 1} />
+        <Chapter key={chapter.id} threadId={threadId} subagentId={subagentId} chapter={chapter} whole={isFiltering(filter)} target={target} index={i} last={i === chapters.length - 1} />
       ))}
     </ol>
   );
@@ -242,12 +247,16 @@ const TAIL = 5;
 const MAX_BEADS = 14;
 
 function Chapter({
+  threadId,
+  subagentId,
   chapter: { message, steps },
   whole,
   target,
   index,
   last,
 }: {
+  threadId: string;
+  subagentId: string;
   chapter: StepChapter;
   whole: boolean;
   target: { id: string } | null;
@@ -304,7 +313,7 @@ function Chapter({
       {steps.length > 0 ? (
         <ol className="flex flex-col">
           {steps.slice(open ? 0 : fold).map((step) => (
-            <Step key={step.id} step={step} target={target?.id === step.id ? target : null} />
+            <Step key={step.id} threadId={threadId} subagentId={subagentId} step={step} target={target?.id === step.id ? target : null} />
           ))}
         </ol>
       ) : null}
@@ -317,14 +326,17 @@ const homeless = (text: string) => text.replace(/\/(?:Users|home)\/[^/\s]+/g, "~
 /** What fits on a narrow panel's line; anything longer can be opened. */
 const FITS = 34;
 
-function Step({ step, target }: { step: SubagentStep; target: { id: string } | null }) {
+function Step({ threadId, subagentId, step, target }: { threadId: string; subagentId: string; step: SubagentStep; target: { id: string } | null }) {
   const command = step.kind === "command";
-  const [open, setOpen] = useState(false);
+  const visual = (step.kind === "image" || step.kind === "edit") && step.state !== "running";
+  // An image or a diff shows by itself. Any other step opens on a click.
+  const [toggled, setToggled] = useState(false);
+  const open = visual !== toggled;
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (target) row.current?.scrollIntoView({ block: "center", behavior: window.matchMedia(REDUCED_MOTION_QUERY).matches ? "auto" : "smooth" });
   }, [target]);
-  const more = step.full !== null || step.text.length > FITS;
+  const more = visual || step.full !== null || step.text.length > FITS;
   const line = (
     <>
       <Node colour={colourOf(step)} icon={step.icon} running={step.state === "running"} />
@@ -359,13 +371,14 @@ function Step({ step, target }: { step: SubagentStep; target: { id: string } | n
         <span aria-hidden className="pointer-events-none absolute inset-0 rounded-xl bg-primary/20 animate-out fade-out duration-1500 delay-300 [--tw-animation-fill-mode:both]" />
       ) : null}
       {more ? (
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(look, "cursor-pointer transition-colors duration-150 hover:bg-state-hover")}>
+        <button type="button" aria-expanded={open} onClick={() => setToggled(!toggled)} className={cn(look, "cursor-pointer transition-colors duration-150 hover:bg-state-hover")}>
           {line}
         </button>
       ) : (
         <div className={look}>{line}</div>
       )}
-      {open ? (
+      {visual && open ? <StepContent threadId={threadId} subagentId={subagentId} step={step} /> : null}
+      {!visual && open ? (
         <pre className="relative mt-1 mb-2 ml-9 rounded-xl bg-state-hover px-3.5 py-2.5 font-mono text-[11.5px] leading-5 break-words whitespace-pre-wrap animate-[tl-rise_260ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none">
           {step.full ?? step.text}
         </pre>

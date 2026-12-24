@@ -566,6 +566,21 @@ function countLines(changes: readonly { diff?: string }[]): { added: number; rem
   return { added: count("+"), removed: count("-") };
 }
 
+/**
+ * A stored edit as a patch a diff viewer can read. Claude Code's edits come as the lines taken out
+ * and put in, with no "@@" line to say where: they get one, and `placed` says its numbers mean nothing.
+ */
+export function asPatch(diff: string): { patch: string; placed: boolean } {
+  if (/^@@ /m.test(diff)) return { patch: diff, placed: true };
+  const body = changedLines(diff);
+  const before = body.filter((line) => !line.startsWith("+")).length;
+  const after = body.filter((line) => !line.startsWith("-")).length;
+  const lines = diff.replace(/\n$/, "").split("\n");
+  const head = lines.slice(0, lines.length - body.length);
+  // Of a new file every line is there, so its numbers are right.
+  return { patch: `${[...head, `@@ -${Math.min(1, before)},${before} +${Math.min(1, after)},${after} @@`, ...body].join("\n")}\n`, placed: head[0] === "--- /dev/null" };
+}
+
 export const EMPTY_TRACE: SubagentTrace = { steps: [], report: null, sessionId: null, agentId: null };
 /** The most of a command, path or title a trace keeps. */
 const FULL_CAP = 2000;

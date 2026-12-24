@@ -11,6 +11,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract, type PullRequest } from "./contract";
 import {
+  asPatch,
   EMPTY_TRACE,
   createdPrUrls,
   currentStep,
@@ -86,6 +87,11 @@ const traceEventSchema = z.object({
     }),
   }),
 });
+
+/** What a step's image may be: never SVG, which can carry a script. */
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const IMAGE_CAP_BYTES = 10_000_000;
+const PATCH_CAP = 200_000;
 
 /** Claude Code ids that name transcript folders and files; anything else is not looked up. */
 const SAFE_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -469,6 +475,22 @@ export default async function plugin(bb: BbPluginApi) {
     return trace;
   }
 
+  /** An image a subagent looked at `seenAt`. Its path is from the thread's history, and it is on the thread's machine. */
+  async function imageOf(threadId: string, path: string, seenAt: number) {
+    const [thread] = await bb.sdk.threads.list({ threadIds: [threadId], includeHidden: true, limit: 1 });
+    try {
+      const file = await bb.sdk.files.read({ path, hostId: thread?.environmentHostId ?? undefined });
+      if (!IMAGE_TYPES.has(file.mimeType ?? "") || file.contentEncoding !== "base64") return { src: null, note: "unsupported" as const };
+      if (file.sizeBytes > IMAGE_CAP_BYTES) return { src: null, note: "too-large" as const };
+      // Agents write their screenshots over the last ones.
+      const changed = (file.modifiedAtMs ?? 0) > seenAt + 1_000;
+      return { src: `data:${file.mimeType};base64,${file.content}`, note: changed ? ("changed" as const) : null };
+    } catch (cause) {
+      if ((cause as { code?: unknown }).code === "ENOENT") return { src: null, note: "missing" as const };
+      throw cause;
+    }
+  }
+
   const prStates = new Map<string, { at: number; pr: PullRequest }>();
   async function pullRequestsFor(urls: readonly string[]): Promise<Map<string, PullRequest>> {
     const now = Date.now();
@@ -542,6 +564,30 @@ export default async function plugin(bb: BbPluginApi) {
       if (sessionId === null || agentId === null) return { agent, prompt: null, steps, report };
       const { prompt } = await headFor(sessionId, agentId, finished);
       return { agent, prompt, steps, report };
+    },
+    stepContent: async ({ threadId, subagentId, stepId }) => {
+      const agent = (await subagentsFor(threadId)).find((a) => a.id === subagentId);
+      const step = agent && (await traceFor(threadId, agent)).steps.find((s) => s.id === stepId);
+      const nothing = { image: null, changes: [] };
+      if (!step || (step.kind !== "image" && step.kind !== "edit")) return nothing;
+      const [event] = await bb.sdk.threads.events.list({
+        threadId,
+        types: ["item/started", "item/completed"],
+        order: "asc",
+        limit: "1",
+        afterSeq: String(step.seq - 1),
+      });
+      const item = traceEventSchema.safeParse(event).data?.data.item;
+      if (item?.id !== stepId) return nothing;
+      if (step.kind === "image") return { ...nothing, image: item.path ? await imageOf(threadId, item.path, step.startedAt) : null };
+      return {
+        ...nothing,
+        changes: (item.changes ?? []).flatMap(({ path, diff }) => {
+          if (!diff) return [];
+          const cut = diff.length > PATCH_CAP;
+          return [{ path, cut, ...asPatch(cut ? diff.slice(0, diff.lastIndexOf("\n", PATCH_CAP)) : diff) }];
+        }),
+      };
     },
     modelInfo: async ({ threadId, providerId, subagentId }) => {
       let model: string | null = null;
