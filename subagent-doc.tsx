@@ -175,9 +175,19 @@ function Pieces({ pieces }: { pieces: readonly Piece[] }) {
   const id = useId();
   /** `times` tells one pick from the next, so the same part can light up again. */
   const [picked, setPicked] = useState({ at: -1, times: 0 });
+  const holding = useRef<AbortController>(null);
+  useEffect(() => () => holding.current?.abort(), []);
   const go = (at: number) => {
     const part = document.getElementById(`${id}-${at}`)!;
-    part.scrollIntoView({ block: "start", behavior: window.matchMedia(REDUCED_MOTION_QUERY).matches ? "auto" : "smooth" });
+    const scroll = () => part.scrollIntoView({ block: "start", behavior: window.matchMedia(REDUCED_MOTION_QUERY).matches ? "auto" : "smooth" });
+    scroll();
+    // Diffs and images on the way load and change height: it stays the target until you move yourself.
+    holding.current?.abort();
+    const { signal } = (holding.current = new AbortController());
+    const watch = new ResizeObserver(scroll);
+    watch.observe(part.parentElement!);
+    signal.addEventListener("abort", () => watch.disconnect());
+    for (const move of ["wheel", "touchmove", "pointerdown", "keydown"]) window.addEventListener(move, () => holding.current?.abort(), { signal, passive: true, capture: true });
     part.focus({ preventScroll: true });
     setPicked({ at, times: picked.times + 1 });
   };
