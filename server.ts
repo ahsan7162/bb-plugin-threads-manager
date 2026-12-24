@@ -13,6 +13,7 @@ import { rpcContract, type PullRequest } from "./contract";
 import {
   EMPTY_TRACE,
   createdPrUrls,
+  currentStep,
   foldSubagentTrace,
   foldSubagents,
   inferRepo,
@@ -489,6 +490,25 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(rpcContract, {
+    steps: async ({ keys }) => {
+      const stepOf = async (key: string): Promise<string | null> => {
+        const threadId = scanKeyOfPrsKey(key);
+        try {
+          const events = await bb.sdk.threads.events.list({ threadId, types: ["item/started"], order: "desc", limit: "5" });
+          for (const event of events) {
+            const parsed = traceEventSchema.safeParse(event);
+            // A subagent's steps show on its own row.
+            if (!parsed.success || parsed.data.data.item.parentToolCallId) continue;
+            const step = currentStep(parsed.data.data.item);
+            if (step) return step;
+          }
+        } catch (cause) {
+          bb.log.warn(`step lookup failed for ${threadId}: ${String(cause)}`);
+        }
+        return null;
+      };
+      return Object.fromEntries(await Promise.all(keys.map(async (key) => [key, { step: await stepOf(key) }] as const)));
+    },
     subagentDetail: async ({ threadId, subagentId }) => {
       const agent = (await subagentsFor(threadId)).find((a) => a.id === subagentId) ?? null;
       if (agent === null) return { agent: null, prompt: null, steps: [], report: null };

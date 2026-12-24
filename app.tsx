@@ -72,6 +72,7 @@ import {
   useIsClaudeThread,
 } from "./subagent-tab";
 import { ProviderBadge } from "./provider-badge";
+import { StepPoller, useStep } from "./live-step";
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
@@ -171,6 +172,8 @@ const SUBAGENT_KIND = { icon: "UserRound", label: "subagent" };
 const CLAUDE_CODE = "claude-code";
 /** How often a thread's subagents are read again while one of them runs. */
 const SUBAGENT_REFRESH_MS = 10_000;
+/** How many running rows are asked what they are doing now. */
+const STEP_ROWS = 30;
 /** How long a row shows the sweep that says its run just finished. */
 const FINISH_MS = 1_200;
 
@@ -321,6 +324,8 @@ function OrganizerList({
   for (const { pr } of Object.values(details ?? {})) {
     if (pr.state !== "unknown") lastDetails.current.set(pr.url, pr);
   }
+
+  const runningIds = looked.filter((t) => rowBadge(t)?.tone === "running").slice(0, STEP_ROWS).map((t) => t.id).join("\n");
 
   /** Every thread row on screen, top to bottom. */
   const rowOrder = () =>
@@ -745,6 +750,7 @@ function OrganizerList({
         </p>
       ) : null}
 
+      <StepPoller threadIds={runningIds} />
     </div>
   );
 }
@@ -1093,6 +1099,7 @@ function Row({
   const requestRename = () => setRenaming(true);
   const { hasUnsubmittedDraft } = useSidebarThreadDraft(thread.id);
   const shortcut = useSidebarThreadShortcut(thread.id);
+  const step = useStep(badge?.tone === "running" ? thread.id : null);
   const active = thread.id === context.activeThreadId;
   const justFinished = badge?.tone === "success" && context.now - since < FINISH_MS;
   // The buttons mount on first hover or focus: on every row at once they made a long list slow.
@@ -1186,16 +1193,25 @@ function Row({
           <div
             className={cn(
               "mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground",
-              // Compact rows keep this line only while it has agents to show.
-              !fold && "group-data-compact/list:hidden",
+              // Compact rows keep this line only while it has news: a live step, or agents.
+              badge?.tone !== "running" && !fold && "group-data-compact/list:hidden",
             )}
           >
             <ProviderBadge providerId={thread.providerId} threadId={thread.id} />
             {kind === "spawned" || kind === "fork" ? (
               <Icon name={KINDS[kind].icon} className="size-3.5 shrink-0" aria-hidden />
             ) : null}
-            {/* By project the line names the branch; skip it when the PR line below says the same. */}
-            {            subtitle && subtitle !== prs[0]?.headRefName ? (
+            {step ? (
+              // While it runs the line says what it is doing; keyed, so each new step rolls in.
+              <span
+                key={step}
+                title={[step, subtitle].filter(Boolean).join("\n")}
+                className="truncate text-sky-500 animate-in fade-in slide-in-from-bottom-1 duration-200 ease-out motion-reduce:[--tw-enter-translate-y:0]"
+              >
+                {step}
+              </span>
+            ) : /* By project the line names the branch; skip it when the PR line below says the same. */
+            subtitle && subtitle !== prs[0]?.headRefName ? (
               // No branch glyph on the row: a git icon there read as a PR. The branch is in the tooltip.
               <span
                 className="truncate"

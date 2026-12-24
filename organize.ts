@@ -418,6 +418,24 @@ export interface TraceEvent {
     presentation?: { label?: { pending?: string; completed?: string }; title?: string; detail?: string; icon?: { glyph?: string } };
   };
 }
+/** A step as bb's timeline names it: the verb, what it acts on, and that on one line. */
+function stepWords(item: TraceEvent["item"], done: boolean): { verb: string; what: string; line: string } {
+  const label = item.presentation?.label;
+  const verb = (done ? label?.completed : label?.pending) ?? label?.completed ?? item.tool ?? item.type;
+  const what = (item.presentation?.title ?? item.presentation?.detail ?? "").trim();
+  return { verb, what, line: what.split("\n", 1)[0]! };
+}
+
+/** What a running thread is doing, from the last thing it started; null when that says nothing. */
+export function currentStep(item: TraceEvent["item"]): string | null {
+  if (item.type === "reasoning") return "Thinking";
+  if (item.type === "agentMessage") return "Writing a reply";
+  if (item.presentation === undefined) return null;
+  const { verb, line } = stepWords(item, false);
+  // "Running npm test": a sidebar row has no room to say it is a command.
+  return `${verb.replace(/^Running command$/, "Running")} ${line}`.trim().slice(0, 200);
+}
+
 export const EMPTY_TRACE: SubagentTrace = { steps: [], report: null, sessionId: null, agentId: null };
 const FULL_CAP = 2000;
 
@@ -447,10 +465,7 @@ export function foldSubagentTrace(previous: SubagentTrace, id: string, events: r
       continue;
     }
     const done = type === "item/completed";
-    const label = item.presentation?.label;
-    const verb = (done ? label?.completed : label?.pending) ?? label?.completed ?? item.tool ?? item.type;
-    const what = (item.presentation?.title ?? item.presentation?.detail ?? "").trim();
-    const line = what.split("\n", 1)[0]!;
+    const { verb, what, line } = stepWords(item, done);
     steps.set(item.id, {
       id: item.id,
       kind: "step",

@@ -6,6 +6,7 @@ import {
   badgeSince,
   buildLayout,
   createdPrUrls,
+  currentStep,
   dateBucket,
   foldPathTo,
   foldSubagentTrace,
@@ -556,4 +557,13 @@ test("next goes through questions, failures, then unread, and wraps", () => {
   assert.deepEqual([next(null), next("asks"), next("failed"), next("unread"), next("busy")], ["asks", "failed", "unread", "asks", "asks"]);
   assert.equal(nextAttention([list[1]!], "asks"), null);
   assert.equal(nextAttention([thread("a")], null), null);
+});
+
+test("currentStep names what a running thread is doing", () => {
+  assert.equal(currentStep({ type: "reasoning", id: "1" }), "Thinking");
+  assert.equal(
+    currentStep({ type: "commandExecution", id: "2", presentation: { label: { pending: "Running command" }, title: "npm test\nmore" } }),
+    "Running npm test",
+  );
+  assert.equal(currentStep({ type: "mystery", id: "3" }), null);
 });

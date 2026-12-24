@@ -40,6 +40,11 @@ const subagentSchema = z.object({
 });
 
 export const rpcContract = defineRpcContract({
+  /** Keys are "<running thread id>~<tick>"; each answer is what that thread is doing now. */
+  steps: {
+    input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }),
+    output: z.record(z.string(), z.object({ step: z.string().nullable() })),
+  },
   /** Keys come from organize.repoKey(); each answer is the repo folder or null. */
   repos: {
     input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }),
