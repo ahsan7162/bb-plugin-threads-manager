@@ -3,7 +3,7 @@
 // branch), and which PRs it opened with `gh pr create` or the user linked in
 // a message, by reading the thread's history. PR states come from GitHub through the gh login.
 import { execFile } from "node:child_process";
-import { open, readdir } from "node:fs/promises";
+import { open, readdir, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -93,53 +93,48 @@ interface TranscriptHead {
 }
 
 /**
- * The prompt a subagent got (the first line) and the model it ran on (the first assistant
- * line) from Claude Code's transcript at
- * <claude dir>/projects/<project>/<sessionId>/subagents/agent-<agentId>.jsonl, read only.
+ * Claude Code's own record of a subagent, to read only:
+ * <claude dir>/projects/<project>/<sessionId>/subagents/agent-<agentId>.jsonl.
  * shortcut: only this machine's Claude Code directory is searched, so a thread that ran on
- * another host has neither; read it through that host if remote threads need them.
+ * another host has none; read it through that host if remote threads need it.
  */
+async function openTranscript(sessionId: string, agentId: string): Promise<FileHandle | null> {
+  if (!SAFE_ID.test(sessionId) || !SAFE_ID.test(agentId)) return null;
+  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
+  for (const dir of await readdir(projects).catch(() => [])) {
+    const file = await open(join(projects, dir, sessionId, "subagents", `agent-${agentId}.jsonl`), "r").catch(() => null);
+    if (file) return file;
+  }
+  return null;
+}
+
+/** The prompt a subagent got (its transcript's first line) and the model it ran on (the first assistant line). */
 async function readTranscriptHead(sessionId: string, agentId: string): Promise<TranscriptHead> {
   const none = { prompt: null, model: null };
-  if (!SAFE_ID.test(sessionId) || !SAFE_ID.test(agentId)) return none;
-  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
-  let dirs: string[];
+  const file = await openTranscript(sessionId, agentId);
+  if (!file) return none;
   try {
-    dirs = await readdir(projects);
+    const decoder = new StringDecoder("utf8");
+    let rest = "";
+    let first: string | null = null;
+    let model: string | null = null;
+    for (let size = 0; model === null && size < HEAD_READ_CAP; ) {
+      const { bytesRead, buffer } = await file.read({ buffer: Buffer.alloc(65_536) });
+      if (bytesRead === 0) break;
+      size += bytesRead;
+      const lines = (rest + decoder.write(buffer.subarray(0, bytesRead))).split("\n");
+      rest = lines.pop()!;
+      for (const line of lines) {
+        if (first === null) first = line;
+        else if ((model = modelOfLine(line)) !== null) break;
+      }
+    }
+    return { prompt: promptOfLine(first ?? rest), model };
   } catch {
     return none;
+  } finally {
+    await file.close();
   }
-  for (const dir of dirs) {
-    let file;
-    try {
-      file = await open(join(projects, dir, sessionId, "subagents", `agent-${agentId}.jsonl`), "r");
-    } catch {
-      continue;
-    }
-    try {
-      const decoder = new StringDecoder("utf8");
-      let rest = "";
-      let first: string | null = null;
-      let model: string | null = null;
-      for (let size = 0; model === null && size < HEAD_READ_CAP; ) {
-        const { bytesRead, buffer } = await file.read({ buffer: Buffer.alloc(65_536) });
-        if (bytesRead === 0) break;
-        size += bytesRead;
-        const lines = (rest + decoder.write(buffer.subarray(0, bytesRead))).split("\n");
-        rest = lines.pop()!;
-        for (const line of lines) {
-          if (first === null) first = line;
-          else if ((model = modelOfLine(line)) !== null) break;
-        }
-      }
-      return { prompt: promptOfLine(first ?? rest), model };
-    } catch {
-      return none;
-    } finally {
-      await file.close();
-    }
-  }
-  return none;
 }
 
 // The settings a turn was requested with; the latest one says what the thread runs on now.
