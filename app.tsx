@@ -2,6 +2,7 @@
 // Pinned, then your custom sections, then the rest by date, project/repo or status, then what
 // is snoozed. The peek card, dragging, snoozing and the list's motion have files of their own.
 import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
   ThreadTitle,
@@ -24,12 +25,14 @@ import {
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { githubPrStatus, rpcContract, type PullRequest } from "./contract";
+import { useRowDrag } from "./drag";
 import { useListMotion } from "./motion";
 import {
   activityAt,
   agentNodes,
   badgeSince,
   buildLayout,
+  dropWrites,
   foldKey,
   foldPathTo,
   formatAge,
@@ -55,6 +58,7 @@ import {
   type BadgeTone,
   type RowBadge,
   type AgentSummary,
+  type DropTarget,
   type GroupBy,
   type Snooze,
   type Subagent,
@@ -235,6 +239,9 @@ interface ListContext {
   peeked: string | null;
   /** Null on a phone, where the card has no room beside the list. */
   peek: ((threadId: string) => void) | null;
+  /** The thread being dragged, and where it would land. */
+  dragging: string | null;
+  dropTarget: DropTarget | null;
 }
 
 /** The threads in some rows, everything nested under them included. */
@@ -269,8 +276,10 @@ function OrganizerList({
   const { requestArchive } = useThreadRequests();
   const list = useRef<HTMLDivElement>(null);
   const glow = useRef<HTMLDivElement>(null);
+  const ghost = useRef<HTMLDivElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const motion = useListMotion(list, glow);
+  const portalScope = usePortalScopeProps();
 
   // Workflow agents are hidden threads; they show under the thread that started them.
   const visible = useMemo(
@@ -346,6 +355,19 @@ function OrganizerList({
 
   const runningIds = looked.filter((t) => rowBadge(t)?.tone === "running").slice(0, STEP_ROWS).map((t) => t.id).join("\n");
 
+  const { drag, onPointerDown } = useRowDrag(scroller, ghost, (threadId, target) => {
+    const thread = threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    void (async () => {
+      for (const write of dropWrites(thread, target)) {
+        if (write.op === "pin") await sdk.threads.pin({ threadId });
+        else if (write.op === "unpin") await sdk.threads.unpin({ threadId });
+        else if (write.op === "section") await sdk.threads.update({ threadId, sectionId: write.sectionId });
+        else await sdk.threads.reorderPinned({ threadId, previousThreadId: write.previousThreadId, nextThreadId: write.nextThreadId });
+      }
+    })().catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Couldn't move the thread" }));
+  });
+
   /** Every thread row on screen, top to bottom. */
   const rowOrder = () =>
     [...(list.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].map((row) => row.dataset.row!);
@@ -391,6 +413,8 @@ function OrganizerList({
     tokens,
     peeked,
     peek: isCompactViewport ? null : (threadId) => setPeeked((id) => (id === threadId ? null : threadId)),
+    dragging: drag?.threadId ?? null,
+    dropTarget: drag?.target ?? null,
   };
   const layoutOptions = { now: context.now, groupBy, labelOf: context.labelOf };
   // Snoozed rows leave the layout after it is built, so their agents go with them.
@@ -602,17 +626,19 @@ function OrganizerList({
     );
   }
 
-  const group = (id: string, label: string, nodes: TreeNode<PluginSidebarThread>[], extra?: Partial<GroupProps>) => (
-    <GroupView key={id} id={id} label={label} nodes={nodes} collapsed={collapsed} toggle={toggle} context={context} {...extra} />
+  const group = (id: string, label: string, nodes: TreeNode<PluginSidebarThread>[], drop: string, extra?: Partial<GroupProps>) => (
+    <GroupView key={id} id={id} label={label} nodes={nodes} drop={drop} collapsed={collapsed} toggle={toggle} context={context} {...extra} />
   );
   const quiet = stats.length === 0;
   return (
     <div
       ref={list}
       {...motion}
+      onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
+      data-dragging={drag ? "" : undefined}
       data-compact={compact ? "" : undefined}
-      className="group/list @container/list relative flex flex-col gap-5 px-2 pb-4 text-sm"
+      className="group/list @container/list relative flex flex-col gap-5 px-2 pb-4 text-sm data-dragging:cursor-grabbing"
     >
       {/* The hover highlight: one shape that travels between rows. motion.ts moves it. */}
       <div
@@ -764,10 +790,11 @@ function OrganizerList({
         </section>
       ) : (
         <>
-          {layout.pinned.length > 0 ? group("pinned", "Pinned", layout.pinned) : null}
+          {/* While a row is dragged, Pinned is there to drop on even with no pins. */}
+          {layout.pinned.length > 0 || drag ? group("pinned", "Pinned", layout.pinned, "pinned", { empty: "Drop here to pin." }) : null}
           {layout.sections.map((g) =>
-            group(`section:${g.key}`, g.label, g.nodes, {
-              empty: "Move threads here from a thread's menu.",
+            group(`section:${g.key}`, g.label, g.nodes, `section:${g.key}`, {
+              empty: "Drag threads here, or use a thread's menu.",
               newThread: () => newThreadIn(g.key),
               section: {
                 rename: (name) => void sdk.threadSections.update({ id: g.key, name }),
@@ -776,7 +803,7 @@ function OrganizerList({
             }),
           )}
           {layout.rest.map((g) =>
-            group(`${groupBy}:${g.key}`, g.label, g.nodes, {
+            group(`${groupBy}:${g.key}`, g.label, g.nodes, "rest", {
               newThread:
                 groupBy === "project"
                   ? () => navigate.toCompose({ projectId: g.nodes[0]!.thread.projectId, focusPrompt: true })
@@ -802,6 +829,17 @@ function OrganizerList({
         </p>
       ) : null}
 
+      {drag
+        ? createPortal(
+            <div {...portalScope} ref={ghost} aria-hidden className="pointer-events-none fixed top-0 left-0 z-50">
+              <span className="flex max-w-60 items-center gap-2 rounded-lg border border-border bg-popover px-2.5 py-1.5 text-[13px] text-popover-foreground shadow-lg animate-in fade-in zoom-in-95 duration-150">
+                <Icon name={drag.target?.kind === "pinned" ? "Pin" : "MoveTo"} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">{threads.find((t) => t.id === drag.threadId)?.displayTitle}</span>
+              </span>
+            </div>,
+            document.body,
+          )
+        : null}
       <StepPoller threadIds={runningIds} />
       {peekedThread && peekAnchor ? (
         <Peek
@@ -834,6 +872,8 @@ interface GroupProps {
   id: string;
   label: string;
   nodes: TreeNode<PluginSidebarThread>[];
+  /** What dropping a row here does (drag.ts): "pinned", "section:<id>" or "rest"; none on the shelf. */
+  drop?: string;
   collapsed: readonly string[];
   toggle: (id: string) => void;
   context: ListContext;
@@ -843,11 +883,15 @@ interface GroupProps {
   section?: { rename: (name: string) => void; remove: () => void };
 }
 
-function GroupView({ id, label, nodes, collapsed, toggle, context, empty, newThread, section }: GroupProps) {
+function GroupView({ id, label, nodes, drop, collapsed, toggle, context, empty, newThread, section }: GroupProps) {
   const sdk = useSdk();
   const [renaming, setRenaming] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const isCollapsed = collapsed.includes(id);
+  const target = context.dropTarget;
+  const isTarget =
+    target !== null &&
+    (target.kind === "section" ? drop === `section:${target.sectionId}` : drop === target.kind);
   const unread = threadsIn(nodes).filter((t) => t.isUnread);
   // A closed group still says what is going on inside it.
   const inside = isCollapsed ? summarizeAgents(nodes) : null;
@@ -859,7 +903,14 @@ function GroupView({ id, label, nodes, collapsed, toggle, context, empty, newThr
       ].filter((entry) => entry.n > 0)
     : [];
   return (
-    <section className="relative flex flex-col gap-0.5">
+    <section
+      data-drop={drop}
+      className={cn(
+        "relative flex flex-col gap-0.5 rounded-xl outline-2 outline-offset-2 outline-transparent transition-[outline-color,background-color] duration-150 ease-out",
+        // Pinned has an order, so it shows a line where the row lands; the others light up whole.
+        isTarget && (target.kind !== "pinned" || nodes.length === 0) && "bg-primary/5 outline-primary/40",
+      )}
+    >
       {renaming && section ? (
         <InlineInput
           initial={label}
@@ -933,9 +984,32 @@ function GroupView({ id, label, nodes, collapsed, toggle, context, empty, newThr
           <p className="mx-1 rounded-lg border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground/80">{empty}</p>
         ) : null
       ) : (
-        nodes.map((node, index) => <RowTree key={node.thread.id} node={node} index={index} context={context} />)
+        nodes.map((node, index) => (
+          <div key={node.thread.id} data-pin={drop === "pinned" ? node.thread.id : undefined} className="relative">
+            {isTarget && target.kind === "pinned" ? (
+              <DropLine
+                at={target.nextThreadId === node.thread.id ? "top" : target.nextThreadId === null && index === nodes.length - 1 ? "bottom" : null}
+              />
+            ) : null}
+            <RowTree node={node} index={index} context={context} />
+          </div>
+        ))
       )}
     </section>
+  );
+}
+
+/** Where a dragged pin lands: a line between two rows. */
+function DropLine({ at }: { at: "top" | "bottom" | null }) {
+  if (at === null) return null;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary transition-[scale,opacity] duration-150 ease-out starting:scale-x-50 starting:opacity-0",
+        at === "top" ? "-top-px" : "-bottom-px",
+      )}
+    />
   );
 }
 
@@ -1187,6 +1261,7 @@ function Row({
       thread={thread}
       requestRename={requestRename}
       disabled={renaming}
+      dragging={context.dragging === thread.id}
     >
       <div
         data-row={thread.id}
@@ -1207,6 +1282,7 @@ function Row({
                 ? "border-transparent bg-destructive-text/6"
                 : "border-transparent",
           context.peeked === thread.id && "border-border bg-state-hover",
+          context.dragging === thread.id && "opacity-40",
           ROW_ENTER,
         )}
         style={{ ["--stagger" as string]: staggerOf(index) }}
@@ -1234,6 +1310,7 @@ function Row({
             <a
               href={thread.href}
               {...split.splitProps}
+              draggable={false}
               onClick={context.onNavigate}
               aria-label={thread.displayTitle}
               aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
@@ -1395,7 +1472,7 @@ function RowActions({
   return (
     <div
       data-row-actions=""
-      className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100"
+      className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100 group-data-dragging/list:hidden"
     >
       {snoozed ? (
         <HeaderButton icon="BellDot" label="Wake now" className="rounded-md p-1" tabIndex={-1} onClick={() => context.wake([thread.id])} />

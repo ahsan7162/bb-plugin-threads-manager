@@ -324,6 +324,37 @@ export function nextAttention<T extends ListThread>(threads: readonly T[], activ
   return next === undefined || next.id === activeId ? null : next;
 }
 
+/** Where a dragged row can land: among the pins, in a section, or back in the ungrouped rest. */
+export type DropTarget =
+  | { kind: "pinned"; previousThreadId: string | null; nextThreadId: string | null }
+  | { kind: "section"; sectionId: string }
+  | { kind: "rest" };
+export type DropWrite =
+  | { op: "pin" }
+  | { op: "unpin" }
+  | { op: "section"; sectionId: string | null }
+  | { op: "reorder"; previousThreadId: string | null; nextThreadId: string | null };
+
+/** The changes a drop makes, in order; none when the row is already there. */
+export function dropWrites(
+  thread: { id: string; isPinned: boolean; sectionId: string | null },
+  target: DropTarget,
+): DropWrite[] {
+  if (target.kind === "pinned") {
+    const { previousThreadId, nextThreadId } = target;
+    // Dropped on its own edge: it stays where it is.
+    if (previousThreadId === thread.id || nextThreadId === thread.id) return [];
+    const reorder: DropWrite[] =
+      previousThreadId === null && nextThreadId === null ? [] : [{ op: "reorder", previousThreadId, nextThreadId }];
+    return thread.isPinned ? reorder : [{ op: "pin" }, ...reorder];
+  }
+  const sectionId = target.kind === "section" ? target.sectionId : null;
+  return [
+    ...(thread.isPinned ? [{ op: "unpin" } as const] : []),
+    ...(thread.sectionId === sectionId ? [] : [{ op: "section", sectionId } as const]),
+  ];
+}
+
 /**
  * The workflow an agent belongs to, read from bb's default agent title "<workflow> · <n>".
  * shortcut: the sidebar view does not expose the run id, so two runs of one workflow under

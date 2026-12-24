@@ -8,6 +8,7 @@ import {
   createdPrUrls,
   currentStep,
   dateBucket,
+  dropWrites,
   foldPathTo,
   foldSubagentTrace,
   foldSubagents,
@@ -614,6 +615,21 @@ test("next goes through questions, failures, then unread, and wraps", () => {
   assert.deepEqual([next(null), next("asks"), next("failed"), next("unread"), next("busy")], ["asks", "failed", "unread", "asks", "asks"]);
   assert.equal(nextAttention([list[1]!], "asks"), null);
   assert.equal(nextAttention([thread("a")], null), null);
+});
+
+test("a drop pins, files or unfiles, and does nothing where the row already is", () => {
+  const loose = { id: "a", isPinned: false, sectionId: null };
+  const pin = { id: "a", isPinned: true, sectionId: "s" };
+  const between = { kind: "pinned", previousThreadId: "x", nextThreadId: "y" } as const;
+  const reorder = { op: "reorder", previousThreadId: "x", nextThreadId: "y" };
+  assert.deepEqual(dropWrites(loose, between), [{ op: "pin" }, reorder]);
+  assert.deepEqual(dropWrites(pin, between), [reorder]);
+  assert.deepEqual(dropWrites(loose, { kind: "pinned", previousThreadId: null, nextThreadId: null }), [{ op: "pin" }]);
+  assert.deepEqual(dropWrites(pin, { kind: "pinned", previousThreadId: "a", nextThreadId: "y" }), []);
+  assert.deepEqual(dropWrites(loose, { kind: "section", sectionId: "s" }), [{ op: "section", sectionId: "s" }]);
+  assert.deepEqual(dropWrites(pin, { kind: "section", sectionId: "s" }), [{ op: "unpin" }]);
+  assert.deepEqual(dropWrites(pin, { kind: "rest" }), [{ op: "unpin" }, { op: "section", sectionId: null }]);
+  assert.deepEqual(dropWrites(loose, { kind: "rest" }), []);
 });
 
 test("currentStep names what a running thread is doing", () => {
