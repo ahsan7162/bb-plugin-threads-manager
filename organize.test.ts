@@ -27,6 +27,8 @@ import {
   modelOfLine,
   nextAttention,
   ALL_STEPS,
+  inputLine,
+  readable,
   isFiltering,
   matchesStep,
   layOutCommand,
@@ -557,6 +559,13 @@ test("steps become chapters: each message opens one, and steps before the first 
   assert.deepEqual(shape([]), []);
   assert.deepEqual(shape([step("a"), step("b")]), [[null, "ab"]]);
   assert.deepEqual(shape([step("a"), step("M", "message"), step("N", "message"), step("b"), step("c")]), [[null, "a"], ["M", ""], ["N", "bc"]]);
+});
+
+test("a tool's input reads as one line in the list, and its JSON is indented", () => {
+  assert.equal(inputLine({ id: "sales/2024", open: true, n: 3, none: "", list: [1], text: "two\n lines" }), "id: sales/2024 · open: true · n: 3 · text: two lines");
+  assert.deepEqual([undefined, "plain", '{"a":1}', "[cut off", { a: 1 }].map(readable), ["", "plain", '{\n  "a": 1\n}', "[cut off", '{\n  "a": 1\n}']);
+  const call = { seq: 1, type: "item/completed", at: 5, item: { type: "toolCall", id: "t", parentToolCallId: "a", tool: "get", arguments: { id: "sales/2024" } } };
+  assert.equal(foldSubagentTrace(EMPTY_TRACE, "a", [call]).steps[0]!.text, "id: sales/2024");
 });
 
 test("steps are filtered by any of the kinds picked, then narrowed by failed, slow and words", () => {

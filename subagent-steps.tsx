@@ -328,22 +328,28 @@ const FITS = 34;
 
 function Step({ threadId, subagentId, step, target }: { threadId: string; subagentId: string; step: SubagentStep; target: { id: string } | null }) {
   const command = step.kind === "command";
+  const tool = step.kind === "tool" && step.state !== "running";
+  /** What a two-line row says first; the tool's input goes small under it. */
+  const title = step.kind === "tool" && step.text ? step.verb : null;
   const visual = (step.kind === "image" || step.kind === "edit") && step.state !== "running";
-  // An image, a diff, or why a command failed: these show by themselves. Any other step opens on a click.
+  // An image, a diff, or why something failed: these show by themselves. Any other step opens on a click.
   const [toggled, setToggled] = useState(false);
-  const open = (visual || (command && step.state === "failed")) !== toggled;
+  const open = (visual || ((command || tool) && step.state === "failed")) !== toggled;
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (target) row.current?.scrollIntoView({ block: "center", behavior: window.matchMedia(REDUCED_MOTION_QUERY).matches ? "auto" : "smooth" });
   }, [target]);
-  const more = visual || command || step.full !== null || step.text.length > FITS;
+  const more = visual || command || tool || step.full !== null || step.text.length > FITS;
   const line = (
     <>
       <Node colour={colourOf(step)} icon={step.icon} running={step.state === "running"} />
       <span className="min-w-0 flex-1 truncate">
         {/* Its icon already says a command ran. */}
-        {command && step.text ? <span className="sr-only">{step.verb} </span> : <span className="text-muted-foreground">{step.verb} </span>}
-        <span className={cn(command && "font-mono text-[11.5px]")}>{homeless(step.text)}</span>
+        {command && step.text ? <span className="sr-only">{step.verb} </span> : title === step.verb ? null : <span className="text-muted-foreground">{step.verb} </span>}
+        {title === null ? null : <span className="block truncate text-[13px] text-foreground">{title}</span>}
+        {title !== null && open ? null : (
+          <span className={cn((command || title !== null) && "font-mono text-[11.5px]", title !== null && "mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground")}>{homeless(step.text)}</span>
+        )}
         {step.lines && step.state !== "running" ? (
           <span className="ml-2 font-mono text-[11px] tabular-nums">
             {step.lines.added > 0 ? <span className="text-success-foreground">+{step.lines.added}</span> : null}
@@ -377,8 +383,8 @@ function Step({ threadId, subagentId, step, target }: { threadId: string; subage
       ) : (
         <div className={look}>{line}</div>
       )}
-      {(visual || command) && open ? <StepContent threadId={threadId} subagentId={subagentId} step={step} /> : null}
-      {!visual && !command && open ? (
+      {(visual || command || tool) && open ? <StepContent threadId={threadId} subagentId={subagentId} step={step} /> : null}
+      {!visual && !command && !tool && open ? (
         <pre className="relative mt-1 mb-2 ml-9 rounded-xl bg-state-hover px-3.5 py-2.5 font-mono text-[11.5px] leading-5 break-words whitespace-pre-wrap animate-[tl-rise_260ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none">
           {step.full ?? step.text}
         </pre>

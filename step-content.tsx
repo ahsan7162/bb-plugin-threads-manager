@@ -1,7 +1,7 @@
 // What a step looked at, changed or printed, under it in the list: an image as a thumbnail, an edit
-// as its diff, a command with its output. Each is asked for on its own, once it is on screen; a
+// as its diff, a command with its output, a tool with what it was given and what it answered. Each is asked for on its own, once it is on screen; a
 // folded, closed or filtered-out one never is.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   experimental_Diff as Diff,
   experimental_ImageLightbox as ImageLightbox,
@@ -60,7 +60,7 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
   useEffect(() => setLoaded(data !== undefined), [data]);
   // Its room is kept from the start, so what is below doesn't jump when it comes.
   const diff = diffHeight((step.lines?.added ?? 0) + (step.lines?.removed ?? 0));
-  const room = step.kind === "image" ? 176 : step.kind === "command" ? 56 : HEAD_PX + (diff > CLIP_PX ? CLIP_PX + FOOT_PX : diff);
+  const room = step.kind === "image" ? 176 : step.kind === "command" || step.kind === "tool" ? 56 : HEAD_PX + (diff > CLIP_PX ? CLIP_PX + FOOT_PX : diff);
   let content: ReactNode;
   if (data === undefined) {
     content = query.error ? (
@@ -79,7 +79,14 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
       />
     );
   } else if (step.kind === "command") {
-    content = data.output ? <Output {...data.output} failed={step.state === "failed"} /> : null;
+    content = data.output ? <Output {...data.output} failed={step.state === "failed"} empty="It printed nothing." /> : null;
+  } else if (step.kind === "tool") {
+    content = (
+      <>
+        {data.input.length > 0 ? <Input values={data.input} /> : null}
+        {data.output ? <Output {...data.output} failed={step.state === "failed"} empty="It gave nothing back." /> : null}
+      </>
+    );
   } else if (step.kind === "image") {
     content = data.image?.src ? (
       <Picture src={data.image.src} name={step.text} changed={data.image.note === "changed"} />
@@ -107,7 +114,21 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
 
 const MONO = "px-3.5 py-2.5 font-mono text-[11.5px] leading-5 break-words whitespace-pre-wrap";
 
-function Output({ text, cut, exitCode, failed }: { text: string; cut: boolean; exitCode: number | null; failed: boolean }) {
+/** What a tool was given, a line for each value. */
+function Input({ values }: { values: readonly { name: string; value: string }[] }) {
+  return (
+    <dl tabIndex={0} aria-label="Input" className={cn("grid max-h-72 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 overflow-auto rounded-xl bg-state-hover px-3.5 py-2.5 text-xs leading-5", ARRIVE)}>
+      {values.map(({ name, value }) => (
+        <Fragment key={name}>
+          <dt className="font-mono text-[11px] text-pink-600 dark:text-pink-500">{name}</dt>
+          <dd className={cn("break-words whitespace-pre-wrap", /^[[{]/.test(value) && "font-mono text-[11px]")}>{value}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+function Output({ text, cut, exitCode, failed, empty }: { text: string; cut: boolean; exitCode: number | null; failed: boolean; empty: string }) {
   const box = useRef<HTMLPreElement>(null);
   // What went wrong is at the end.
   useEffect(() => {
@@ -121,7 +142,7 @@ function Output({ text, cut, exitCode, failed }: { text: string; cut: boolean; e
           {text}
         </pre>
       ) : (
-        <Note>It printed nothing.</Note>
+        <Note>{empty}</Note>
       )}
       {exitCode !== null && exitCode !== 0 ? <p className="text-[11px] leading-4 text-destructive-text">Ended with exit code {exitCode}</p> : null}
     </>

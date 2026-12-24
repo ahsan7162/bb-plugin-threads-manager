@@ -131,7 +131,7 @@ export const rpcContract = defineRpcContract({
       report: z.string().nullable(),
     }),
   },
-  /** What one step looked at, changed or printed, read when it is on screen: an image, the diffs of an edit, or a command's output. */
+  /** What one step looked at, changed or printed, read when it is on screen: an image, the diffs of an edit, a command's output, or a tool's input and answer. */
   stepContent: {
     input: z.object({
       threadId: z.string().regex(/^thr_[A-Za-z0-9]+$/),
@@ -143,6 +143,8 @@ export const rpcContract = defineRpcContract({
       image: z.object({ src: z.string().nullable(), note: z.enum(["missing", "unsupported", "too-large", "changed"]).nullable() }).nullable(),
       /** `placed`: its line numbers are the file's. `cut`: too long to send whole. */
       changes: z.array(z.object({ path: z.string(), patch: z.string(), placed: z.boolean(), cut: z.boolean() })),
+      /** What a tool was given. */
+      input: z.array(z.object({ name: z.string(), value: z.string() })),
       /** `cut`: only its end. */
       output: z.object({ text: z.string(), cut: z.boolean(), exitCode: z.number().nullable() }).nullable(),
     }),

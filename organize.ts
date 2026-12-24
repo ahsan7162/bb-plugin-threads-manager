@@ -530,7 +530,7 @@ export interface TraceEvent {
     tool?: string;
     familyId?: string;
     taskType?: string;
-    arguments?: { message?: unknown };
+    arguments?: Record<string, unknown>;
     command?: string;
     path?: string;
     changes?: { path: string; diff?: string }[];
@@ -593,11 +593,29 @@ export function outputTail(output: string): { text: string; cut: boolean } {
 }
 
 export const EMPTY_TRACE: SubagentTrace = { steps: [], report: null, sessionId: null, agentId: null };
+/** A tool's input on one line: its plain values, "id: 12 · open: true". */
+export function inputLine(input: Record<string, unknown>): string {
+  return Object.entries(input)
+    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) && value !== "")
+    .map(([name, value]) => `${name}: ${String(value).replace(/\s+/g, " ").slice(0, 120)}`)
+    .join(" · ");
+}
+/** What a tool was given, or gave back, as text to read: JSON is indented, also when it comes as one string. */
+export function readable(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") return JSON.stringify(value, null, 2);
+  if (!/^\s*[[{]/.test(value)) return value;
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2);
+  } catch {
+    return value;
+  }
+}
 /** The most of a command, path or title a trace keeps. */
 export const FULL_CAP = 2000;
 const LINE_CAP = 300;
 /** The whole of a step as a trace keeps it. */
-const wholeOf = (what: string) => (what.trim().length > FULL_CAP ? `${what.trim().slice(0, FULL_CAP)}…` : what.trim());
+export const wholeOf = (what: string) => (what.trim().length > FULL_CAP ? `${what.trim().slice(0, FULL_CAP)}…` : what.trim());
 const STEP_KINDS: Record<string, StepKind> = { commandExecution: "command", fileRead: "read", fileChange: "edit", imageView: "image" };
 /** "cd somewhere && " opens most of an agent's commands and says nothing about them. */
 const CD_FIRST = /^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&\s*/;
@@ -630,8 +648,8 @@ export function foldSubagentTrace(previous: SubagentTrace, id: string, events: r
     const done = type === "item/completed";
     const kind = STEP_KINDS[item.type] ?? "tool";
     const { verb, what } = stepWords(item, done);
-    const whole = wholeOf(item.command ?? item.path ?? what);
-    const short = item.command === undefined ? what || whole.slice(whole.lastIndexOf("/") + 1) : whole.replace(CD_FIRST, "");
+    const whole = wholeOf(item.command ?? item.path ?? (what || inputLine(item.arguments ?? {})));
+    const short = item.command === undefined ? what || (item.path === undefined ? whole : whole.slice(whole.lastIndexOf("/") + 1)) : whole.replace(CD_FIRST, "");
     const text = short.split("\n", 1)[0]!.slice(0, LINE_CAP);
     const started = steps.get(item.id)?.startedAt;
     steps.set(item.id, {
