@@ -719,6 +719,139 @@ export function matchesStep(step: SubagentStep, { kinds, failed, slow, query }: 
   );
 }
 
+/** What a part of a report or prompt is about. */
+export type DocTopic = "lead" | "tasks" | "decide" | "checks" | "files" | "images" | "names" | "rules" | "answer" | "notes" | "speed" | "other";
+export interface DocSection {
+  /** Null for what stands before the first heading. */
+  title: string | null;
+  topic: DocTopic;
+  body: string;
+}
+/** By words in the heading, the first that fits: "Verify (all must pass for your files)" is about checks. */
+const TOPICS: readonly (readonly [DocTopic, RegExp])[] = [
+  ["decide", /\b(decid|decision|question|your call|for you\b)/i],
+  ["checks", /\b(check|verif|tests?\b|testing|validat)/i],
+  ["images", /\b(screen|shots?\b|images?\b|pictures?\b)/i],
+  ["files", /\bfiles?\b/i],
+  ["answer", /\b(report back|reply|respond|return|deliver)/i],
+  ["rules", /\b(rules?|constraints?|do not|don't|never|must)\b/i],
+  ["notes", /\b(notes?|unclear|risks?|caveats?|skipped|not done|left|guess|issues?|problems?)/i],
+  ["speed", /\b(timings?|performance|speed|benchmark)/i],
+  ["lead", /\b(summary|tl;?dr|in short|outcome|goal|context|background|overview)\b/i],
+  ["names", /\b(props?|signatures?|api|descriptions?|schema)\b/i],
+  ["tasks", /\b(tasks?|steps|plan|build|built|work|does|did|done|changes?|changed|fix|fixed|fixes|implement\w*|what|how)\b/i],
+];
+/** What opens a part: a heading, else a line that starts bold, else a short "Label:" on its own. */
+const OPENERS = [/^(#{1,6})\s+(.+?)\s*#*$/, /^()\*\*([^*]{2,90}?):?\*\*:?\s*(.*)$/, /^()([A-Z][^.:|`]{1,60}):$/];
+
+/** Which lines are in a code block, its fences too. */
+function codeLines(lines: readonly string[]): boolean[] {
+  let fence = "";
+  return lines.map((line) => {
+    const edge = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (!edge) return fence !== "";
+    if (fence === "") fence = edge;
+    else if (fence === edge) fence = "";
+    return true;
+  });
+}
+
+/** A report or prompt as the parts it was written in. Nothing is left out; a text without parts is one. */
+export function sectionsOf(text: string): DocSection[] {
+  const lines = text.trim().split("\n");
+  if (lines[0] === "") return [];
+  const code = codeLines(lines);
+  const found = OPENERS.map((opener, kind) =>
+    lines.flatMap((line, at) => {
+      // Bold or a colon opens a part only where a paragraph starts.
+      const match = code[at] || (kind > 0 && at > 0 && lines[at - 1]!.trim() !== "") ? null : opener.exec(line);
+      return match ? [{ at, level: match[1]!.length, title: match[2]!.replace(/\*\*|`/g, ""), rest: match[3] ?? "" }] : [];
+    }),
+  );
+  const openers = found.find((some) => some.length > 1) ?? found.find((some) => some.length > 0) ?? [];
+  // The parts are the headings of the first level there are several of; deeper ones stay in their text.
+  const level = Math.min(...openers.map((opener) => opener.level).filter((one, _, all) => all.length === 1 || all.filter((other) => other === one).length > 1), 6);
+  const starts = openers.filter((opener) => opener.level <= level);
+  const sections: DocSection[] = [];
+  const before = lines.slice(0, starts[0]?.at ?? lines.length).join("\n").trim();
+  if (before) {
+    const [, , title = null] = OPENERS[0]!.exec(before.split("\n", 1)[0]!) ?? [];
+    sections.push({ title, topic: "lead", body: title === null ? before : before.slice(before.indexOf("\n") + 1 || before.length).trim() });
+  }
+  starts.forEach(({ at, level: own, title, rest }, i) => {
+    const bare = title.replace(/\([^)]*\)|"[^"]*"/g, "");
+    const topic = i === 0 && !before && own < level ? "lead" : (TOPICS.find(([, words]) => words.test(bare))?.[0] ?? "other");
+    sections.push({ title, topic, body: [rest, ...lines.slice(at + 1, starts[i + 1]?.at)].join("\n").trim() });
+  });
+  return sections;
+}
+
+export type DocVerdict = "done" | "partly" | "not";
+export interface DocItem {
+  /** Its number in a numbered list. */
+  number: string | null;
+  /** What it says of itself in its first, bold words ("**Treemap: done.**"), or by its mark. Never guessed from its text. */
+  verdict: DocVerdict | null;
+  text: string;
+}
+export type DocBlock = { kind: "text"; text: string } | { kind: "list"; items: DocItem[] };
+const VERDICTS: readonly (readonly [DocVerdict, RegExp])[] = [
+  ["not", /^❌|^\*\*[^*]+?[:–—]\s*(?:not (?:done|started)|missing|skipped|failed|blocked)\b/i],
+  ["partly", /^⚠|^\*\*[^*]+?[:–—]\s*(?:partial|partly|mostly)/i],
+  ["done", /^✅|^\[x\] |^\*\*[^*]+?[:–—]\s*(?:done|completed?|fixed|passe[sd]|ok)\b/i],
+];
+/** A part's text as its lists, an item each with all that is under it, and what stands between them. */
+export function blocksOf(body: string): DocBlock[] {
+  const lines = body.split("\n");
+  const code = codeLines(lines);
+  const blocks: DocBlock[] = [];
+  /** How far an item's own text is indented; 0 outside a list. */
+  let inset = 0;
+  lines.forEach((line, i) => {
+    const last = blocks[blocks.length - 1];
+    const item = code[i] ? null : /^(?:[-*+]|(\d{1,3})[.)])\s+(?=\S)/.exec(line);
+    if (item) {
+      const text = line.slice(item[0].length);
+      const verdict = VERDICTS.find(([, words]) => words.test(text))?.[0] ?? null;
+      const entry = { number: item[1] ?? null, verdict, text: text.replace(/^\[x\] /i, "") };
+      if (last?.kind === "list") last.items.push(entry);
+      else blocks.push({ kind: "list", items: [entry] });
+      inset = item[0].length;
+    } else if (last?.kind === "list" && (line.trim() === "" || /^\s{2,}/.test(line))) {
+      last.items[last.items.length - 1]!.text += `\n${line.replace(new RegExp(`^\\s{0,${inset}}`), "")}`;
+    } else if (last?.kind === "text") last.text += `\n${line}`;
+    else blocks.push({ kind: "text", text: line });
+  });
+  return blocks
+    .map((block) => (block.kind === "text" ? { ...block, text: block.text.trim() } : { ...block, items: block.items.map((item) => ({ ...item, text: item.text.trim() })) }))
+    .filter((block) => block.kind === "list" || block.text !== "");
+}
+
+/** Each line outside code blocks, with a backslash before the signs outside `code` that Markdown is not to take for its own. */
+function keepSigns(text: string, signs: RegExp, end = ""): string {
+  const lines = text.split("\n");
+  const code = codeLines(lines);
+  return lines
+    .map((line, i) => {
+      if (code[i] || line.trim() === "") return line;
+      const [, mark = "", rest = ""] = /^(\s*(?:[-*+]\s+|>\s*)?)(.*)$/.exec(line)!;
+      const parts = rest.split(/(`+[^`]*`+)/).map((part, j) => (j % 2 === 1 ? part : part.replace(signs, "\\$&")));
+      return mark + parts.join("") + end;
+    })
+    .join("\n");
+}
+/** A report's Markdown with words like "<name>" kept: they would be dropped as unknown HTML tags. */
+export const withTags = (text: string) => keepSigns(text, /<(?!br\s*\/?>|https?:|mailto:)/g);
+/** A prompt as Markdown that looks as it was typed: its lines stay lines, and "kit.*, app.*", "<name>" and "~46" stay whole. */
+export const asTyped = (text: string) => keepSigns(text, /[<~]|(?<!\*)\*(?!\*)/g, "  ");
+
+/** The images a text names, by file name and in that order, among those the subagent looked at: its last look at each. */
+export function imagesNamedIn(text: string, steps: readonly SubagentStep[]): SubagentStep[] {
+  const seen = new Map(steps.filter((step) => step.kind === "image").map((step) => [step.full ?? step.text, step]));
+  const named = [...seen.values()].map((step) => ({ step, at: text.search(new RegExp(`(?<![\\w-])${step.text.replace(/[^\w\s]/g, "\\$&")}`)) }));
+  return named.filter(({ at }) => at !== -1).sort((a, b) => a.at - b.at).map(({ step }) => step);
+}
+
 /** The prompt in a line of a Claude Code transcript: the user message that started the agent; null in a line without a message. */
 export function promptOfLine(line: string): string | null {
   try {

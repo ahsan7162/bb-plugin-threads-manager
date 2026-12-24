@@ -12,6 +12,8 @@ import {
   dropWrites,
   foldPathTo,
   asPatch,
+  asTyped,
+  blocksOf,
   chaptersOf,
   foldSubagentTrace,
   foldSubagents,
@@ -19,6 +21,7 @@ import {
   formatClock,
   formatDuration,
   formatTook,
+  imagesNamedIn,
   inferRepo,
   isSnoozed,
   laneOf,
@@ -42,6 +45,7 @@ import {
   rowBadge,
   prsKey,
   scanKeyOfPrsKey,
+  sectionsOf,
   seenImage,
   shownSubagentState,
   snoozeChoices,
@@ -51,6 +55,7 @@ import {
   threadIdOfRepoKey,
   toPullRequest,
   workflowLabel,
+  withTags,
   type AgentThread,
   type ListThread,
   type RawPullRequest,
@@ -639,6 +644,51 @@ test("a subagent transcript's first message is its prompt; its first assistant l
   assert.equal(modelOfLine(assistant), "claude-opus-5-5");
   // A user line that quotes a model (a tool result) is not the agent's own model.
   assert.equal(modelOfLine(JSON.stringify({ type: "user", message: { role: "user", content: '"assistant" said "model":"x"' } })), null);
+});
+
+test("a report opens into its parts, by headings, else bold lines, else labels", () => {
+  const parts = (text: string) => sectionsOf(text).map(({ title, topic, body }) => [title, topic, body]);
+  assert.deepEqual(
+    parts("## All 3 done\nFine.\n\n### Per task\n1. a\n#### Detail\nx\n### Checks\n```\n### not one\n```\n### Decisions for you (first the big one)\n- b"),
+    [
+      ["All 3 done", "lead", "Fine."],
+      ["Per task", "tasks", "1. a\n#### Detail\nx"],
+      ["Checks", "checks", "```\n### not one\n```"],
+      ["Decisions for you (first the big one)", "decide", "- b"],
+    ],
+  );
+  // One title over bold lines: the bold lines are the parts.
+  assert.deepEqual(parts("# Audit\nI looked.\n\n**Files**\n- `a.ts`\n\n**Theme:** pastel\n\nSee **this**."), [
+    ["Audit", "lead", "I looked."],
+    ["Files", "files", "- `a.ts`"],
+    ["Theme", "other", "pastel\n\nSee **this**."],
+  ]);
+  assert.deepEqual(parts("You test it.\n\nHow to work:\n1. Read"), [[null, "lead", "You test it."], ["How to work", "tasks", "1. Read"]]);
+  assert.deepEqual([parts("Just this."), parts("  ")], [[[null, "lead", "Just this."]], []]);
+});
+
+test("a part's lists come apart into items, each with what is under it and what it says of itself", () => {
+  const blocks = blocksOf("All of it:\n1. **Map: done.** Good\n   - failed first\n\n   ```\n   code\n   ```\n2. **Bar: PARTIAL.**\n3. **Shader: skipped**\n4. All done: ok\n\nThe end.\n- [x] tick");
+  assert.deepEqual(blocks.map((block) => (block.kind === "text" ? block.text : block.items.length)), ["All of it:", 4, "The end.", 1]);
+  const items = blocks.flatMap((block) => (block.kind === "list" ? block.items : []));
+  assert.deepEqual(items.map((item) => [item.number, item.verdict]), [["1", "done"], ["2", "partly"], ["3", "not"], ["4", null], [null, "done"]]);
+  assert.equal(items[0]!.text, "**Map: done.** Good\n- failed first\n\n```\ncode\n```");
+  assert.equal(items[4]!.text, "tick");
+  assert.deepEqual(blocksOf("```\n- code\n```"), [{ kind: "text", text: "```\n- code\n```" }]);
+});
+
+test("a prompt keeps its lines, and the signs Markdown would take; a report its <words>", () => {
+  assert.equal(asTyped("- Not kit.*, app.*, `a*b*c` or <name>\n**Never** ~46"), "- Not kit.\\*, app.\\*, `a*b*c` or \\<name>  \n**Never** \\~46  ");
+  assert.equal(asTyped("```\n<a>\n```\n* one"), "```\n<a>\n```\n* one  ");
+  assert.equal(withTags("Sends <finding>, `<b>` and *this*<br> <https://a.b>"), "Sends \\<finding>, `<b>` and *this*<br> <https://a.b>");
+});
+
+test("a report's words find the images the subagent looked at", () => {
+  const step = (kind: StepKind, id: string, full: string, state: SubagentStep["state"] = "done"): SubagentStep => ({
+    id, kind, icon: "", verb: "", text: full.slice(full.lastIndexOf("/") + 1), full, about: null, state, startedAt: 0, ms: null, lines: kind === "edit" ? { added: 3, removed: 1 } : null, seq: 0,
+  });
+  const looks = [step("image", "1", "/s/a.png"), step("image", "2", "/s/b.png"), step("image", "3", "/s/a.png"), step("image", "4", "/s/c.png")];
+  assert.deepEqual(imagesNamedIn("Shots: `c.png`, /s/a.png and data-b.png", looks).map((image) => image.id), ["4", "3"]);
 });
 
 test("an image is found as the subagent saw it, by its path and the time nearest", async () => {

@@ -1,6 +1,6 @@
-// What a step looked at, changed or printed, under it in the list: an image as a thumbnail, an edit
-// as its diff, a command with its output, a tool with what it was given and what it answered. Each is asked for on its own, once it is on screen; a
-// folded, closed or filtered-out one never is.
+// What a step looked at, changed or printed: an image as a thumbnail, an edit as its diff, a command
+// with its output, a tool with what it was given and what it answered. Each is asked for on its own,
+// once it is on screen; a folded, closed or filtered-out one never is.
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   experimental_Diff as Diff,
@@ -15,7 +15,7 @@ import { formatHomePathForDisplay, cn } from "@/lib/utils";
 /** Long enough not to load what only scrolls past, on the way to a step picked on the strip. */
 const DWELL_MS = 150;
 /** True once the element has stayed on screen, or nearly, for a moment. */
-function useSeen(ref: React.RefObject<HTMLElement | null>): boolean {
+export function useSeen(ref: React.RefObject<HTMLElement | null>): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
     if (seen || !ref.current) return;
@@ -50,7 +50,8 @@ const diffHeight = (lines: number) => lines * 18 + 16;
 const HEAD_PX = 29;
 const FOOT_PX = 33;
 
-export function StepContent({ threadId, subagentId, step }: { threadId: string; subagentId: string; step: SubagentStep }) {
+/** `bare`: outside the list of steps, under something that already names its file. */
+export function StepContent({ threadId, subagentId, step, bare = false }: { threadId: string; subagentId: string; step: SubagentStep; bare?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const seen = useSeen(box);
   // bb reads every enabled query again when its window gets the focus: what is loaded stops asking.
@@ -60,7 +61,7 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
   useEffect(() => setLoaded(data !== undefined), [data]);
   // Its room is kept from the start, so what is below doesn't jump when it comes.
   const diff = diffHeight((step.lines?.added ?? 0) + (step.lines?.removed ?? 0));
-  const room = step.kind === "image" ? 176 : step.kind === "command" || step.kind === "tool" ? 56 : HEAD_PX + (diff > CLIP_PX ? CLIP_PX + FOOT_PX : diff);
+  const room = step.kind === "image" ? 176 : step.kind === "command" || step.kind === "tool" ? 56 : (bare ? 0 : HEAD_PX) + (diff > CLIP_PX ? CLIP_PX + FOOT_PX : diff);
   let content: ReactNode;
   if (data === undefined) {
     content = query.error ? (
@@ -94,10 +95,10 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
       <Note>{IMAGE_NOTES[data.image?.note ?? "missing"]}</Note>
     );
   } else {
-    content = data.changes.length > 0 ? data.changes.map((change, i) => <Change key={i} {...change} />) : <Note>bb stored no diff for this edit.</Note>;
+    content = data.changes.length > 0 ? data.changes.map((change, i) => <Change key={i} {...change} named={!bare || data.changes.length > 1} />) : <Note>bb stored no diff for this edit.</Note>;
   }
   return (
-    <div ref={box} className="relative mt-1 mb-3 ml-9 flex min-w-0 flex-col gap-1.5">
+    <div ref={box} className={cn("relative flex min-w-0 flex-col gap-1.5", !bare && "mt-1 mb-3 ml-9")}>
       {step.kind === "command" ? (
         <>
           {/* A long script scrolls in place, so what it printed stays near. */}
@@ -175,7 +176,7 @@ function Picture({ src, name, changed }: { src: string; name: string; changed: b
   );
 }
 
-function Change({ path, patch, placed, cut }: { path: string; patch: string; placed: boolean; cut: boolean }) {
+function Change({ path, patch, placed, cut, named }: { path: string; patch: string; placed: boolean; cut: boolean; named: boolean }) {
   const [whole, setWhole] = useState(false);
   const drawn = diffHeight(patch.split("\n").filter((line) => /^[ +-]/.test(line) && !/^(---|\+\+\+) /.test(line)).length);
   const [long, setLong] = useState(drawn > CLIP_PX);
@@ -188,9 +189,11 @@ function Change({ path, patch, placed, cut }: { path: string; patch: string; pla
   }, []);
   return (
     <div className={cn("overflow-hidden rounded-xl bg-card ring-1 ring-border", ARRIVE)}>
-      <p className="truncate border-b border-border px-3 py-1.5 font-mono text-[11px] leading-4 text-muted-foreground" title={path}>
-        {formatHomePathForDisplay(path)}
-      </p>
+      {named ? (
+        <p className="truncate border-b border-border px-3 py-1.5 font-mono text-[11px] leading-4 text-muted-foreground" title={path}>
+          {formatHomePathForDisplay(path)}
+        </p>
+      ) : null}
       <div className="relative overflow-hidden" style={{ maxHeight: whole ? undefined : CLIP_PX }}>
         <div ref={body} style={{ minHeight: drawn }}>
           <Diff patch={patch} path={path} showLineNumbers={placed} />

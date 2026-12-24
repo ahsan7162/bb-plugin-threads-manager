@@ -1,9 +1,8 @@
-// One Claude Code subagent's prompt, steps and report: a plugin page in the main area (what a
-// sidebar row opens), or a tab beside its thread's chat (the open thread's menu, Open subagent;
-// only thread actions are handed the thread view's panel, so that is the way in).
+// One Claude Code subagent's report, steps and prompt: a plugin page in the main area
+// (what a sidebar row opens), or a tab beside its thread's chat (the open thread's menu, Open
+// subagent; only thread actions are handed the thread view's panel, so that is the way in).
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  Markdown,
   experimental_useAppPanel as useAppPanel,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcQuery as useRpcQuery,
@@ -21,6 +20,7 @@ import { Aura, ModelFacts, NowLine, rise } from "./hover-card";
 import { Elapsed } from "./live-step";
 import { GLOW, ORB_ENTER, ROW_ENTER, SPRING, staggerOf, useListMotion } from "./motion";
 import { Orb, textColourOf, type StatusLook } from "./orb";
+import { Doc } from "./subagent-doc";
 import { Activity, StepFilters, StepList } from "./subagent-steps";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -462,12 +462,12 @@ function SubagentDetail({
           )
         ) : part === "report" ? (
           report ? (
-            <Markdown content={report} className="rounded-2xl border border-border bg-card px-4 py-4 text-[13px] @lg:px-6 @lg:py-5" />
+            <Doc text={report} threadId={threadId} subagentId={agent.id} steps={steps} />
           ) : (
             <Nothing title="No report" text={running ? "It writes one when it finishes." : "It ended without one."} />
           )
         ) : prompt ? (
-          <div className="rounded-2xl bg-state-hover px-4 py-4 text-[13px] leading-6 break-words whitespace-pre-wrap @lg:px-6 @lg:py-5">{prompt}</div>
+          <Doc asIs text={prompt} threadId={threadId} subagentId={agent.id} steps={steps} />
         ) : (
           <Nothing title="Prompt not available" text="Claude Code's transcript of it is not on this machine." />
         )}
