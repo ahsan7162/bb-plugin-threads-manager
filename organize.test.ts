@@ -14,6 +14,7 @@ import {
   formatClock,
   formatDuration,
   inferRepo,
+  laneOf,
   linkedPrUrls,
   modelOfLine,
   parsePrUrl,
@@ -52,6 +53,7 @@ function thread(id: string, extra: Partial<TestThread> = {}): TestThread {
     isHidden: false,
     indicator: "none",
     hasPendingInteraction: false,
+    isUnread: false,
     sectionId: null,
     isPinned: false,
     pinnedAt: null,
@@ -505,4 +507,29 @@ test("a subagent transcript's first line is its prompt; its first assistant line
   assert.equal(modelOfLine(assistant), "claude-opus-5-5");
   // A user line that quotes a model (a tool result) is not the agent's own model.
   assert.equal(modelOfLine(JSON.stringify({ type: "user", message: { role: "user", content: '"assistant" said "model":"x"' } })), null);
+});
+
+const layoutOf = (threads: TestThread[], groupBy: "date" | "status" = "status") =>
+  buildLayout(threads, [], { now: NOW, groupBy, labelOf: () => "x" });
+
+test("by status, a row sits in the most urgent state of its whole tree", () => {
+  const { rest } = layoutOf([
+    thread("idle"),
+    thread("read-late", { isUnread: true }),
+    thread("parent"),
+    thread("asks", { parentThreadId: "parent", hasPendingInteraction: true }),
+    thread("busy", { status: "active" }),
+    thread("broken", { status: "error" }),
+  ]);
+  assert.deepEqual(
+    rest.map((g) => [g.label, g.nodes.map((n) => n.thread.id)]),
+    [
+      ["Needs you", ["parent"]],
+      ["Failed", ["broken"]],
+      ["Running", ["busy"]],
+      ["Unread", ["read-late"]],
+      ["Idle", ["idle"]],
+    ],
+  );
+  assert.equal(laneOf(rest[0]!.nodes[0]!), "needs");
 });

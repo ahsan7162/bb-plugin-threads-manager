@@ -1,7 +1,6 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
-// Pinned, then your custom sections, then the rest by date or by project/repo.
-// Rows show status as bb's themed glyph and a pull request badge, icons only.
-import { useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+// Pinned, then your custom sections, then the rest by date, project/repo or status.
+import { useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type ReactNode,  } from "react";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
   ThreadTitle,
@@ -10,12 +9,16 @@ import {
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
   experimental_ThreadActionsMenu as ThreadActionsMenu,
   experimental_ThreadStatusGlyph as ThreadStatusGlyph,
+  experimental_showErrorToast as showErrorToast,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useSidebarThreadSplit as useSidebarThreadSplit,
   experimental_useSidebarThreads as useSidebarThreads,
+  experimental_useThreadRequests as useThreadRequests,
   useBbNavigate,
   useSdk,
+  useSidebarThreadDraft,
   useSidebarThreadRowStatus,
+  useSidebarThreadShortcut,
   type PluginSidebarThread,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
@@ -36,6 +39,7 @@ import {
   prsKey,
   repoKey,
   rowBadge,
+  scanKeyOfPrsKey,
   shownSubagentState,
   subagentsCanRun,
   summarizeAgents,
@@ -83,7 +87,13 @@ function useLocalState<T>(key: string, initial: T, valid: (value: unknown) => va
   }, [storageKey, value]);
   return [value, setValue] as const;
 }
-const isGroupBy = (value: unknown): value is GroupBy => value === "date" || value === "project";
+const GROUPINGS: readonly { id: GroupBy; label: string }[] = [
+  { id: "date", label: "Date" },
+  { id: "project", label: "Project" },
+  { id: "status", label: "Status" },
+];
+const isGroupBy = (value: unknown): value is GroupBy => GROUPINGS.some((g) => g.id === value);
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
@@ -155,6 +165,8 @@ const SUBAGENT_KIND = { icon: "UserRound", label: "subagent" };
 const CLAUDE_CODE = "claude-code";
 /** How often a thread's subagents are read again while one of them runs. */
 const SUBAGENT_REFRESH_MS = 10_000;
+/** How long a row shows the sweep that says its run just finished. */
+const FINISH_MS = 1_200;
 
 /** A row with agents under it: its fold key, whether it is open, and what its agents are doing. */
 interface FoldInfo {
@@ -195,9 +207,18 @@ interface ListContext {
   toggleFold: (key: string) => void;
   /** Render time, for each row's activity age. */
   now: number;
+  archive: (threadIds: readonly string[]) => void;
 }
 
-function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginThreadListProps) {
+/** The threads in some rows, everything nested under them included. */
+const threadsIn = (nodes: readonly TreeNode<PluginSidebarThread>[]): PluginSidebarThread[] =>
+  nodes.flatMap((node) => [node.thread, ...threadsIn(agentNodes(node))]);
+
+function OrganizerList({
+  activeThreadId,
+  activeProjectId,
+  onNavigate,
+}: PluginThreadListProps) {
   const { status, threads, projects, sections } = useSidebarThreads();
   // Note every thread's badge as it changes, drawn or not, so a row first drawn mid-run counts from its start.
   const badgeNow = Date.now();
@@ -210,6 +231,8 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
   const [creating, setCreating] = useState(false);
   /** The status bucket the list is narrowed to; not kept across reloads. */
   const [focus, setFocus] = useState<string | null>(null);
+  const [compact, setCompact] = useLocalState<boolean>("compact", false, isBoolean);
+  const { requestArchive } = useThreadRequests();
 
   // Workflow agents are hidden threads; they show under the thread that started them.
   const visible = useMemo(
@@ -313,13 +336,17 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
     toggleFold: (key) =>
       setUnfolded((keys) => (keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key])),
     now: Date.now(),
+    archive: (ids) => {
+      void requestArchive(ids).catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Couldn't archive" }));
+    },
   };
+  const layoutOptions = { now: context.now, groupBy, labelOf: context.labelOf };
   // What wants a look, one bucket per thread by bb's indicator (workflow agents report through their owner).
   const stats = [
-    { key: "needs", label: "need you", className: "text-warning-text", kinds: ["waiting-for-input"] },
-    { key: "failed", label: "failed", className: "text-destructive-text", kinds: ["unread-error", "queued-failed"] },
-    { key: "running", label: "running", className: "text-sky-500", kinds: ["runtime", "background-agent", "background-command", "workflow"] },
-    { key: "unread", label: "unread", className: "text-primary", kinds: null },
+    { key: "needs", label: "need you", icon: "CircleQuestion", className: "text-warning-text", kinds: ["waiting-for-input"] },
+    { key: "failed", label: "failed", icon: "CircleX", className: "text-destructive-text", kinds: ["unread-error", "queued-failed"] },
+    { key: "running", label: "running", icon: "Spinner", className: "text-sky-500", kinds: ["runtime", "background-agent", "background-command", "workflow"] },
+    { key: "unread", label: "unread", icon: "CircleCheck", className: "text-primary", kinds: null },
   ]
     .map((stat) => {
       const match = (t: PluginSidebarThread) =>
@@ -329,11 +356,7 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
     .filter((stat) => stat.n > 0);
   // A focus whose last thread left clears itself, so the list never sticks on an empty filter.
   const focused = stats.find((stat) => stat.key === focus) ?? null;
-  const layout = buildLayout(focused ? visible.filter(focused.match) : visible, sections, {
-    now: context.now,
-    groupBy,
-    labelOf: context.labelOf,
-  });
+  const layout = buildLayout(focused ? visible.filter(focused.match) : visible, sections, layoutOptions);
   const roots = [...layout.pinned, ...layout.sections.flatMap((g) => g.nodes), ...layout.rest.flatMap((g) => g.nodes)];
 
   // Subagents are read only for Claude Code rows on screen: in an open group, under unfolded rows.
@@ -439,29 +462,50 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
     );
   }
 
+  const group = (id: string, label: string, nodes: TreeNode<PluginSidebarThread>[], extra?: Partial<GroupProps>) => (
+    <GroupView key={id} id={id} label={label} nodes={nodes} collapsed={collapsed} toggle={toggle} context={context} {...extra} />
+  );
+  const quiet = stats.length === 0;
   return (
-    <div className="flex flex-col gap-5 px-2 pt-1 pb-4 text-sm">
-      <div className="flex flex-col gap-2.5">
-      <div className="flex items-center gap-1 px-1">
-        <div className="flex rounded-lg border border-border bg-state-hover/50 p-0.5 text-xs" role="radiogroup" aria-label="Group threads by">
-          {(["date", "project"] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              role="radio"
-              aria-checked={groupBy === option}
-              onClick={() => setGroupBy(option)}
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-2 py-1 font-medium text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground",
-                groupBy === option && "bg-state-active text-foreground shadow-sm",
-              )}
-            >
-              <Icon name={option === "date" ? "Clock" : "Folder"} className="size-3.5" aria-hidden />
-              {option === "date" ? "Date" : "Project"}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto flex items-center gap-0.5">
+    <div
+      data-compact={compact ? "" : undefined}
+      className="group/list @container/list relative flex flex-col gap-5 px-2 pb-4 text-sm"
+    >
+      <div className="sticky top-0 z-20 -mx-2 flex flex-col gap-2.5 bg-sidebar px-2 pt-1 pb-2">
+        <div className="flex flex-wrap items-center gap-1 px-1">
+          <div
+            className="relative grid min-w-36 flex-1 grid-cols-3 rounded-lg border border-border bg-state-hover/50 p-0.5 text-xs"
+            role="radiogroup"
+            aria-label="Group threads by"
+          >
+            {/* The thumb is a third of the track and slides by whole widths. */}
+            <span
+              aria-hidden
+              style={{ transform: `translateX(${GROUPINGS.findIndex((g) => g.id === groupBy) * 100}%)` }}
+              className="absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-md bg-background shadow-sm dark:bg-state-active transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none"
+            />
+            {GROUPINGS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={groupBy === option.id}
+                onClick={() => setGroupBy(option.id)}
+                className={cn(
+                  "relative rounded-md px-1 py-1 text-center font-medium text-muted-foreground transition-[color,transform] duration-150 ease-out hover:text-foreground active:scale-95",
+                  groupBy === option.id && "text-foreground",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <HeaderButton
+            icon={compact ? "LayoutList" : "Rows2"}
+            label={compact ? "Show details under each title" : "Compact rows"}
+            className="rounded-md p-1.5"
+            onClick={() => setCompact(!compact)}
+          />
           {parentKeys.length > 0 ? (
             <HeaderButton
               icon={anyUnfolded ? "ChevronsUp" : "ChevronsDown"}
@@ -472,49 +516,65 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
           ) : null}
           <HeaderButton icon="FolderPlus" label="New section" className="rounded-md p-1.5" onClick={() => setCreating(true)} />
         </div>
-      </div>
-      {/* Meter: each bucket's share of the list; the grey rest is quiet threads. */}
-      <div className="mx-2 flex h-1 gap-0.5 overflow-hidden rounded-full" aria-hidden>
-        {stats.map((stat) => (
+        {/* Meter: each bucket's share of the list; the grey rest is quiet threads. */}
+        <div className="mx-2 flex h-1 gap-0.5 overflow-hidden rounded-full" aria-hidden>
+          {stats.map((stat) => (
+            <span
+              key={stat.key}
+              style={{ flexGrow: stat.n }}
+              className={cn(
+                "rounded-full bg-current transition-[flex-grow,opacity] duration-300 ease-out motion-reduce:transition-none",
+                stat.className,
+                focused && focused.key !== stat.key && "opacity-30",
+              )}
+            />
+          ))}
           <span
-            key={stat.key}
-            style={{ flexGrow: stat.n }}
-            className={cn(
-              "rounded-full bg-current transition-[flex-grow,opacity] duration-300 ease-out",
-              stat.className,
-              focused && focused.key !== stat.key && "opacity-30",
-            )}
+            style={{ flexGrow: Math.max(looked.length - stats.reduce((n, stat) => n + stat.n, 0), 0) }}
+            className="rounded-full bg-border transition-[flex-grow] duration-300 ease-out motion-reduce:transition-none"
           />
-        ))}
-        <span
-          style={{ flexGrow: Math.max(looked.length - stats.reduce((n, stat) => n + stat.n, 0), 0) }}
-          className="rounded-full bg-border transition-[flex-grow] duration-300 ease-out"
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 px-1 font-mono text-[11px] leading-4 text-muted-foreground">
-        {stats.map((stat) => (
-          <button
-            key={stat.key}
-            type="button"
-            aria-pressed={focused?.key === stat.key}
-            title={focused?.key === stat.key ? "Show all threads" : `Show only threads that ${stat.key === "needs" ? "need you" : stat.key === "unread" ? "are unread" : stat.label}`}
-            onClick={() => setFocus(focused?.key === stat.key ? null : stat.key)}
-            className={cn(
-              "flex items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 transition-colors duration-150 ease-out hover:bg-state-hover hover:text-foreground",
-              focused?.key === stat.key && "border-border bg-state-active text-foreground",
-            )}
-          >
-            <span className={cn("size-1.5 rounded-full bg-current", stat.className)} aria-hidden />
-            <span>
-              <span className="text-foreground tabular-nums">{stat.n}</span> {stat.label}
+        </div>
+        <div className="@container flex h-6 items-center gap-0.5 px-1 font-mono text-[11px] leading-4 text-muted-foreground">
+          {stats.map((stat) => (
+            <button
+              key={stat.key}
+              type="button"
+              aria-pressed={focused?.key === stat.key}
+              aria-label={`${stat.n} ${stat.label}`}
+              title={focused?.key === stat.key ? "Show all threads" : `Show only threads that ${stat.key === "needs" ? "need you" : stat.key === "unread" ? "are unread" : stat.label}`}
+              onClick={() => setFocus(focused?.key === stat.key ? null : stat.key)}
+              className={cn(
+                "group/chip flex items-center rounded-md border border-transparent px-1.5 py-0.5 whitespace-nowrap transition-[color,background-color,transform] duration-150 ease-out hover:bg-state-hover hover:text-foreground active:scale-95",
+                focused?.key === stat.key && "border-border bg-state-active text-foreground",
+              )}
+            >
+              <Icon name={stat.icon} className={cn("mr-1 size-3", stat.className)} aria-hidden />
+              {/* Keyed by the count, so a change rolls the new number in. */}
+              <span key={stat.n} className="text-foreground tabular-nums animate-in fade-in slide-in-from-bottom-2 duration-200 motion-reduce:[--tw-enter-translate-y:0]">
+                {stat.n}
+              </span>
+              {/* With three or more kinds the words would wrap: they unroll on the one in use. */}
+              <span
+                className={cn(
+                  "grid transition-[grid-template-columns] duration-200 ease-out motion-reduce:transition-none",
+                  stats.length < 3 || focused?.key === stat.key
+                    ? "grid-cols-[1fr]"
+                    : "grid-cols-[0fr] group-hover/chip:grid-cols-[1fr] group-focus-visible/chip:grid-cols-[1fr]",
+                )}
+              >
+                <span className="overflow-hidden">
+                  <span className="pl-1">{stat.label}</span>
+                </span>
+              </span>
+            </button>
+          ))}
+          {quiet ? (
+            <span className="flex items-center gap-1.5 px-1.5">
+              <Icon name="Coffee" className="size-3" aria-hidden />
+              all quiet
             </span>
-          </button>
-        ))}
-        {stats.length === 0 ? <span className="px-1.5 py-0.5">all quiet</span> : null}
-        <span className="ml-auto px-1.5 tabular-nums">
-          {looked.length} {looked.length === 1 ? "thread" : "threads"}
-        </span>
-      </div>
+          ) : null}
+        </div>
       </div>
       {creating ? (
         <InlineInput
@@ -526,68 +586,66 @@ function OrganizerList({ activeThreadId, activeProjectId, onNavigate }: PluginTh
         />
       ) : null}
 
-      {layout.pinned.length > 0 ? (
-        <GroupView id="pinned" label="Pinned" nodes={layout.pinned} collapsed={collapsed} toggle={toggle} context={context} />
-      ) : null}
-      {layout.sections.map((group) => (
-        <GroupView
-          key={group.key}
-          id={`section:${group.key}`}
-          label={group.label}
-          nodes={group.nodes}
-          collapsed={collapsed}
-          toggle={toggle}
-          context={context}
-          section={{
-            rename: (name) => void sdk.threadSections.update({ id: group.key, name }),
-            remove: () => void sdk.threadSections.delete({ id: group.key }),
-            newThread: () => newThreadIn(group.key),
-          }}
-        />
-      ))}
-      {layout.rest.map((group) => (
-        <GroupView
-          key={`${groupBy}:${group.key}`}
-          id={`${groupBy}:${group.key}`}
-          label={group.label}
-          nodes={group.nodes}
-          collapsed={collapsed}
-          toggle={toggle}
-          context={context}
-        />
-      ))}
+      {layout.pinned.length > 0 ? group("pinned", "Pinned", layout.pinned) : null}
+      {layout.sections.map((g) =>
+        group(`section:${g.key}`, g.label, g.nodes, {
+          empty: "Move threads here from a thread's menu.",
+          newThread: () => newThreadIn(g.key),
+          section: {
+            rename: (name) => void sdk.threadSections.update({ id: g.key, name }),
+            remove: () => void sdk.threadSections.delete({ id: g.key }),
+          },
+        }),
+      )}
+      {layout.rest.map((g) =>
+        group(`${groupBy}:${g.key}`, g.label, g.nodes, {
+          newThread:
+            groupBy === "project"
+              ? () => navigate.toCompose({ projectId: g.nodes[0]!.thread.projectId, focusPrompt: true })
+              : undefined,
+        }),
+      )}
       {visible.length === 0 ? (
         <p className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
           <Icon name="ListView" className="size-4" aria-hidden />
           No threads yet. Start one with New thread.
         </p>
       ) : null}
+
     </div>
   );
 }
 
-function GroupView({
-  id,
-  label,
-  nodes,
-  collapsed,
-  toggle,
-  context,
-  section,
-}: {
+interface GroupProps {
   id: string;
   label: string;
   nodes: TreeNode<PluginSidebarThread>[];
   collapsed: readonly string[];
   toggle: (id: string) => void;
   context: ListContext;
-  section?: { rename: (name: string) => void; remove: () => void; newThread: () => void };
-}) {
+  /** Shown while the group has no rows; without it the group is not drawn empty. */
+  empty?: string;
+  newThread?: () => void;
+  section?: { rename: (name: string) => void; remove: () => void };
+}
+
+function GroupView({ id, label, nodes, collapsed, toggle, context, empty, newThread, section }: GroupProps) {
+  const sdk = useSdk();
   const [renaming, setRenaming] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const isCollapsed = collapsed.includes(id);
+  const unread = threadsIn(nodes).filter((t) => t.isUnread);
+  // A closed group still says what is going on inside it.
+  const inside = isCollapsed ? summarizeAgents(nodes) : null;
+  const urgent = inside
+    ? [
+        { n: inside.needs, look: STATUS_LOOKS["waiting-for-input"]!, label: "need you" },
+        { n: inside.failed, look: FAILED, label: "failed" },
+        { n: inside.running, look: RUNNING, label: "running" },
+      ].filter((entry) => entry.n > 0)
+    : [];
   return (
-    <section className="flex flex-col gap-0.5">
+    <section className="relative flex flex-col gap-0.5">
       {renaming && section ? (
         <InlineInput
           initial={label}
@@ -598,7 +656,7 @@ function GroupView({
           }}
         />
       ) : (
-        <div className="group/header flex h-7 items-center gap-2 px-2">
+        <div className="group/header relative flex h-7 items-center gap-2 px-2">
           <button
             type="button"
             onClick={() => toggle(id)}
@@ -615,20 +673,39 @@ function GroupView({
             />
             <span className="truncate">{label}</span>
           </button>
-          <span className="h-px min-w-2 flex-1 bg-border" aria-hidden />
-          {section ? (
-            <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out group-hover/header:opacity-100 focus-within:opacity-100">
-              <HeaderButton icon="Plus" label={`New thread in ${label}`} onClick={section.newThread} />
-              <HeaderButton icon="Edit" label={`Rename ${label}`} onClick={() => setRenaming(true)} />
+          <span className="h-px min-w-2 flex-1 bg-border transition-colors duration-150 group-hover/header:bg-foreground/20" aria-hidden />
+          <div className="pointer-events-none flex translate-x-1 items-center gap-0.5 opacity-0 transition-[opacity,transform] duration-150 ease-out group-hover/header:pointer-events-auto group-hover/header:translate-x-0 group-hover/header:opacity-100 focus-within:pointer-events-auto focus-within:translate-x-0 focus-within:opacity-100">
+            {unread.length > 0 ? (
               <HeaderButton
-                icon="Trash2"
-                label={confirmDelete ? `Click again to delete ${label}` : `Delete ${label} (threads stay)`}
-                className={confirmDelete ? "text-destructive-text" : undefined}
-                onClick={() => (confirmDelete ? section.remove() : setConfirmDelete(true))}
-                onBlur={() => setConfirmDelete(false)}
+                icon="MailOpen"
+                label={`Mark ${unread.length} read in ${label}`}
+                onClick={() => unread.forEach((t) => void sdk.threads.markRead({ threadId: t.id }))}
               />
-            </div>
-          ) : null}
+            ) : null}
+            {newThread ? <HeaderButton icon="Plus" label={`New thread in ${label}`} onClick={newThread} /> : null}
+            {section ? (
+              <>
+                <HeaderButton icon="Edit" label={`Rename ${label}`} onClick={() => setRenaming(true)} />
+                <HeaderButton
+                  icon="Trash2"
+                  label={confirmDelete ? `Click again to delete ${label}` : `Delete ${label} (threads stay)`}
+                  className={confirmDelete ? "text-destructive-text" : undefined}
+                  onClick={() => (confirmDelete ? section.remove() : setConfirmDelete(true))}
+                  onBlur={() => setConfirmDelete(false)}
+                />
+              </>
+            ) : null}
+          </div>
+          {urgent.map(({ n, look, label: what }) => (
+            <span
+              key={what}
+              title={`${n} ${what}`}
+              className={cn("flex shrink-0 items-center gap-0.5 font-mono text-[11px] tabular-nums animate-in fade-in duration-200", textColourOf(look.className))}
+            >
+              <Icon name={look.icon} className="size-3" aria-label={what} />
+              {n}
+            </span>
+          ))}
           <span
             className="shrink-0 font-mono text-[11px] text-muted-foreground/70 tabular-nums"
             aria-label={`${nodes.length} ${nodes.length === 1 ? "thread" : "threads"}`}
@@ -637,10 +714,10 @@ function GroupView({
           </span>
         </div>
       )}
-      {isCollapsed ? null : nodes.length === 0 && section ? (
-        <p className="mx-1 rounded-lg border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground/80">
-          Move threads here from a thread's menu.
-        </p>
+      {isCollapsed ? null : nodes.length === 0 ? (
+        empty ? (
+          <p className="mx-1 rounded-lg border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground/80">{empty}</p>
+        ) : null
       ) : (
         nodes.map((node, index) => <RowTree key={node.thread.id} node={node} index={index} context={context} />)
       )}
@@ -652,24 +729,16 @@ function HeaderButton({
   icon,
   label,
   className,
-  onClick,
-  onBlur,
-}: {
-  icon: string;
-  label: string;
-  className?: string;
-  onClick: () => void;
-  onBlur?: () => void;
-}) {
+  ...props
+}: { icon: string; label: string } & Omit<ComponentPropsWithRef<"button">, "children" | "type" | "title" | "aria-label">) {
   return (
     <button
       type="button"
       title={label}
       aria-label={label}
-      onClick={onClick}
-      onBlur={onBlur}
+      {...props}
       className={cn(
-        "rounded p-0.5 text-muted-foreground transition-colors duration-150 ease-out hover:bg-state-hover hover:text-foreground",
+        "rounded p-0.5 text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-state-hover hover:text-foreground active:scale-90 data-[state=open]:bg-state-hover data-[state=open]:text-foreground",
         className,
       )}
     >
@@ -819,17 +888,18 @@ function AgentPill({ fold, onToggle }: { fold: FoldInfo; onToggle: () => void })
   const { summary, open } = fold;
   const count = `${summary.count} ${summary.count === 1 ? "agent" : "agents"}`;
   const state = summary.needs
-    ? { look: STATUS_LOOKS["waiting-for-input"]!, text: `${summary.needs} needs you` }
+    ? { look: STATUS_LOOKS["waiting-for-input"]!, count: summary.needs, text: `${summary.needs} needs you` }
     : summary.failed
-      ? { look: FAILED, text: `${summary.failed} failed` }
+      ? { look: FAILED, count: summary.failed, text: `${summary.failed} failed` }
       : summary.running
-        ? { look: RUNNING, text: `${summary.running} running` }
+        ? { look: RUNNING, count: summary.running, text: `${summary.running} running` }
         : null;
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={open}
+      title={state?.text}
       aria-label={`${open ? "Fold" : "Unfold"} ${count} of ${fold.name}${state ? `, ${state.text}` : ""}`}
       className="relative z-10 ml-auto flex shrink-0 items-center gap-1 rounded-md border border-border bg-state-hover/50 py-px pr-1.5 pl-0.5 font-mono text-[11px] leading-4 text-muted-foreground transition-colors duration-150 ease-out hover:bg-state-hover hover:text-foreground"
     >
@@ -846,7 +916,8 @@ function AgentPill({ fold, onToggle }: { fold: FoldInfo; onToggle: () => void })
             className={cn("size-3 motion-reduce:animate-none", state.look.className)}
             aria-hidden
           />
-          <span className={textColourOf(state.look.className)}>{state.text}</span>
+          {/* The number alone, as in the header's chips: the icon says which state, and the live step needs the room. */}
+          <span className={textColourOf(state.look.className)}>{state.count}</span>
         </>
       ) : (
         <Icon name={DONE.icon} className={cn("size-3", DONE.className)} aria-hidden />
@@ -887,22 +958,47 @@ function Row({
         : [KINDS[kind].label, ownSubtitle !== parentSubtitle ? ownSubtitle : null].filter(Boolean).join(" · ");
   const branch = thread.environment?.branchName ?? null;
   const requestRename = () => setRenaming(true);
+  const { hasUnsubmittedDraft } = useSidebarThreadDraft(thread.id);
+  const shortcut = useSidebarThreadShortcut(thread.id);
+  const active = thread.id === context.activeThreadId;
+  const justFinished = badge?.tone === "success" && context.now - since < FINISH_MS;
+  // The buttons mount on first hover or focus: on every row at once they made a long list slow.
+  const [armed, setArmed] = useState(false);
+  const arm = () => setArmed(true);
 
   return (
-    <ThreadActionsContextMenu thread={thread} requestRename={requestRename} disabled={renaming}>
+    <ThreadActionsContextMenu
+      thread={thread}
+      requestRename={requestRename}
+      disabled={renaming}
+    >
       <div
+        data-row={thread.id}
+        onPointerEnter={arm}
+        onFocus={arm}
         className={cn(
-          "group/row relative flex items-start gap-2.5 rounded-lg border px-2 transition-colors duration-150 ease-out",
+          "group/row relative flex items-start gap-2.5 rounded-lg border px-2 transition-[background-color,border-color,opacity,scale] duration-150 ease-out active:scale-[0.985] has-[button:active]:scale-100 motion-reduce:active:scale-100",
           // Workflow agents come by the dozen: one line each, tighter.
-          kind === "workflow" ? "py-1.5" : "py-2",
+          kind === "workflow" ? "py-1.5" : "py-2 group-data-compact/list:py-1",
           // The open thread: filled, outlined, and marked by an accent bar on its left edge.
-          thread.id === context.activeThreadId
-            ? "border-border bg-linear-to-r from-primary/15 via-state-active to-state-active before:absolute before:inset-y-2 before:-left-px before:w-0.5 before:rounded-full before:bg-primary before:shadow-[0_0_8px_var(--primary)]"
-            : "border-transparent hover:bg-state-hover",
+          active
+            ? "border-border bg-linear-to-r from-primary/15 via-state-active to-state-active before:absolute before:inset-y-2 before:-left-px before:w-0.5 before:origin-center before:rounded-full before:bg-primary before:shadow-[0_0_8px_var(--primary)] before:transition-[scale] before:duration-200 before:ease-out starting:before:scale-y-0 motion-reduce:before:transition-none"
+            : // Needs you and failed tint the whole row, so they show from the far end of a long list.
+              badge?.tone === "warning"
+              ? "border-transparent bg-warning-text/8"
+              : badge?.tone === "error"
+                ? "border-transparent bg-destructive-text/6"
+                : "border-transparent hover:bg-state-hover",
           ROW_ENTER,
         )}
         style={{ ["--stagger" as string]: staggerOf(index) }}
       >
+        {justFinished ? (
+          // One pass of green over the row when its run ends in front of you.
+          <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg motion-reduce:hidden" aria-hidden>
+            <span className="absolute inset-y-0 -left-1/2 w-1/2 bg-linear-to-r from-transparent via-success-foreground/25 to-transparent animate-out slide-out-to-right-[300%] duration-700 ease-out [--tw-animation-fill-mode:forwards]" />
+          </span>
+        ) : null}
         <StatusIcon thread={thread} />
         <div className="flex min-w-0 flex-1 flex-col">
           {renaming ? (
@@ -922,10 +1018,11 @@ function Row({
               {...split.splitProps}
               onClick={context.onNavigate}
               aria-label={thread.displayTitle}
+              aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
               data-sidebar-thread-shortcut-target=""
               data-sidebar-thread-id={thread.id}
               className={cn(
-                "min-w-0 flex-1 truncate text-[13px] leading-5 after:absolute after:inset-0 after:content-['']",
+                "min-w-0 flex-1 truncate text-[13px] leading-5 outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
                 thread.isUnread
                   ? "font-medium text-foreground"
                   : kind === null
@@ -935,9 +1032,14 @@ function Row({
             >
               <ThreadTitle threadId={thread.id} />
             </a>
-            {/* State pill, or an idle read thread's activity age; they make way for the actions menu on hover or focus. */}
-            <span className="flex shrink-0 items-center font-mono text-[11px] leading-5 text-muted-foreground/80 tabular-nums transition-opacity duration-150 ease-out group-focus-within/row:opacity-0 group-hover/row:opacity-0 group-has-[[data-state=open]]/row:opacity-0">
-              {badge ? (
+            {/* Jump key while the modifier is held, else the state pill or the age; hovering swaps them for the row's buttons. */}
+            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground/80 tabular-nums transition-opacity duration-150 ease-out group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0">
+              {hasUnsubmittedDraft ? <Icon name="Edit" className="size-3" aria-label="Unsent draft" /> : null}
+              {shortcut ? (
+                <kbd className="rounded border border-border bg-background px-1 font-mono leading-4 text-foreground animate-in fade-in zoom-in-90 duration-100">
+                  {shortcut.label}
+                </kbd>
+              ) : badge ? (
                 <StatePill badge={badge} since={since} />
               ) : (
                 <span title={`Last activity ${new Date(thread.latestAttentionAt).toLocaleString()}`}>
@@ -947,13 +1049,19 @@ function Row({
             </span>
             </div>
           )}
-          <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+          <div
+            className={cn(
+              "mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground",
+              // Compact rows keep this line only while it has agents to show.
+              !fold && "group-data-compact/list:hidden",
+            )}
+          >
             <ProviderBadge providerId={thread.providerId} threadId={thread.id} />
             {kind === "spawned" || kind === "fork" ? (
               <Icon name={KINDS[kind].icon} className="size-3.5 shrink-0" aria-hidden />
             ) : null}
             {/* By project the line names the branch; skip it when the PR line below says the same. */}
-            {subtitle && subtitle !== prs[0]?.headRefName ? (
+            {            subtitle && subtitle !== prs[0]?.headRefName ? (
               // No branch glyph on the row: a git icon there read as a PR. The branch is in the tooltip.
               <span
                 className="truncate"
@@ -966,28 +1074,61 @@ function Row({
           </div>
           {/* Its pull request, on a line of its own: the state icon, then the branch it was opened from. */}
           {prs.length > 0 ? (
-            <div className="mt-1 flex min-w-0">
+            <div className="mt-1 flex min-w-0 group-data-compact/list:hidden">
               <PrSummary prs={prs} myPrs={context.myPrs} onNavigate={context.onNavigate} />
             </div>
           ) : null}
         </div>
-        <ThreadActionsMenu
-          thread={thread}
-          requestRename={requestRename}
-          align="end"
-          trigger={(props) => (
-            <button
-              {...props}
-              type="button"
-              aria-label="Thread actions"
-              className="absolute top-1.5 right-1.5 z-10 rounded-md p-1 text-muted-foreground opacity-0 transition-[opacity,color,background-color] duration-150 ease-out hover:bg-state-hover hover:text-foreground group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-            >
-              <Icon name="MoreHorizontal" className="size-4" aria-hidden />
-            </button>
-          )}
-        />
+        {armed ? <RowActions thread={thread} badge={badge} context={context} requestRename={requestRename} /> : null}
       </div>
     </ThreadActionsContextMenu>
+  );
+}
+
+/** A row's buttons: what its state calls for, archive, then bb's whole menu. A narrow list keeps those the menu lacks. */
+function RowActions({
+  thread,
+  badge,
+  context,
+  requestRename,
+}: {
+  thread: PluginSidebarThread;
+  badge: RowBadge | null;
+  context: ListContext;
+  requestRename: () => void;
+}) {
+  const sdk = useSdk();
+  const failed = (error: unknown) => showErrorToast({ error, fallbackMessage: "That didn't work" });
+  return (
+    <div
+      data-row-actions=""
+      className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100"
+    >
+      {badge?.tone === "running" ? (
+        <HeaderButton
+          icon="Square"
+          label="Stop"
+          className="rounded-md p-1 hover:text-destructive-text"
+          tabIndex={-1}
+          onClick={() => void sdk.threads.stop({ threadId: thread.id }).catch(failed)}
+        />
+      ) : thread.status === "error" ? (
+        <HeaderButton
+          icon="RotateCcw"
+          label="Retry"
+          className="rounded-md p-1"
+          tabIndex={-1}
+          onClick={() => void sdk.threads.retry({ threadId: thread.id }).catch(failed)}
+        />
+      ) : null}
+      <HeaderButton icon="Archive" label="Archive" className="rounded-md p-1 @max-[14rem]/list:hidden" tabIndex={-1} onClick={() => context.archive([thread.id])} />
+      <ThreadActionsMenu
+        thread={thread}
+        requestRename={requestRename}
+        align="end"
+        trigger={(props) => <HeaderButton {...props} icon="MoreHorizontal" label="Thread actions" className={cn(props.className, "rounded-md p-1")} />}
+      />
+    </div>
   );
 }
 
@@ -1014,35 +1155,27 @@ const STATUS_LOOKS: Record<string, StatusLook> = {
   "unread-error": FAILED,
   "unread-success": { ...DONE, className: "text-success-foreground", label: "Finished, not read yet" },
 };
-const BADGE_LOOKS: Record<BadgeTone, { icon: string | null; className: string }> = {
-  running: { icon: "Spinner", className: "text-sky-500" },
-  warning: { icon: "AlertTriangle", className: "text-warning-text" },
-  pending: { icon: "Clock", className: "text-muted-foreground" },
-  error: { icon: "CircleX", className: "text-destructive-text" },
-  success: { icon: null, className: "text-success-foreground" },
+const BADGE_COLOURS: Record<BadgeTone, string> = {
+  running: "text-sky-500",
+  warning: "text-warning-text",
+  pending: "text-muted-foreground",
+  error: "text-destructive-text",
+  success: "text-success-foreground",
 };
 /** Each row's badge and when it began; module-level so it outlives the list remounting. */
 const BADGE_SINCE = new Map<string, { state: string; at: number }>();
 
 /** Elapsed time while running, the local time it began otherwise, on a pill tinted by state. */
 function StatePill({ badge, since }: { badge: RowBadge; since: number }) {
-  const look = BADGE_LOOKS[badge.tone];
   const running = badge.tone === "running";
   return (
     <span
       title={`${badge.label} since ${new Date(since).toLocaleString()}`}
-      className={cn("relative flex items-center gap-1 rounded-full px-1.5", look.className)}
+      className={cn("relative flex items-center gap-1 rounded-full px-1.5", BADGE_COLOURS[badge.tone])}
     >
       <span className="absolute inset-0 rounded-full bg-current opacity-10" aria-hidden />
-      {look.icon ? (
-        <Icon
-          name={look.icon}
-          className={cn("relative size-3", running && "animate-spin motion-reduce:animate-none")}
-          aria-hidden
-        />
-      ) : (
-        <span className="relative size-1.5 rounded-full bg-current" aria-hidden />
-      )}
+      {/* No icon: the row's status tile already shows it. */}
+      {running ? null : <span className="relative size-1.5 rounded-full bg-current" aria-hidden />}
       <span className="sr-only">{badge.label}</span>
       <span className="relative">{running ? <Elapsed since={since} /> : formatClock(since)}</span>
     </span>
@@ -1083,11 +1216,14 @@ function SubagentRow({
   return (
     <a
       href={subagentHref(thread.id, agent.id)}
+      data-glide={`subagent:${agent.id}`}
+      data-glow=""
+      draggable={false}
       onClick={context.onNavigate}
       aria-label={`${agent.label}: ${look.label}, ${steps}, ${duration}. Opens its prompt, steps and report`}
       className={cn(
         // Padding stands in for the other rows' 1px border, so the tree's rail lines up.
-        "relative flex cursor-pointer items-start gap-2.5 rounded-lg p-[9px] transition-colors duration-150 ease-out hover:bg-state-hover focus-visible:outline-2 focus-visible:outline-ring",
+        "relative flex cursor-pointer items-start gap-2.5 rounded-lg p-[9px] transition-[scale] duration-150 ease-out active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-ring",
         ROW_ENTER,
       )}
       style={{ ["--stagger" as string]: staggerOf(index) }}
@@ -1382,7 +1518,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadList({
     id: "organizer",
     title: "Thread organizer",
-    description: "Pinned, your sections, then threads by date or project, with status and PR icons.",
+    description: "Pinned, your sections, then threads by date, project or status.",
     component: OrganizerList,
   });
   app.slots.experimental_tab({

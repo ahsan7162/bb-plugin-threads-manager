@@ -2,7 +2,7 @@
 // organize.test.ts covers it directly; server.ts and app.tsx both import it.
 import type { PullRequest } from "./contract";
 
-export type GroupBy = "date" | "project";
+export type GroupBy = "date" | "project" | "status";
 export type Bucket = "today" | "yesterday" | "week" | "older";
 
 export const BUCKET_LABELS: Record<Bucket, string> = {
@@ -12,6 +12,15 @@ export const BUCKET_LABELS: Record<Bucket, string> = {
   older: "Older",
 };
 const BUCKET_ORDER: readonly Bucket[] = ["today", "yesterday", "week", "older"];
+/** The status groups, most urgent first. */
+const LANES = [
+  { key: "needs", label: "Needs you" },
+  { key: "failed", label: "Failed" },
+  { key: "running", label: "Running" },
+  { key: "unread", label: "Unread" },
+  { key: "idle", label: "Idle" },
+] as const;
+export type Lane = (typeof LANES)[number]["key"];
 const BUSY = new Set(["starting", "active", "pending", "stopping"]);
 
 /** The fields grouping reads; bb's PluginSidebarThread satisfies it. */
@@ -29,6 +38,9 @@ export interface ListThread {
   pinSortKey: string | null;
   status: string;
   latestAttentionAt: number;
+  indicator: string;
+  hasPendingInteraction: boolean;
+  isUnread: boolean;
 }
 
 /** How a nested thread came to exist under the one above it. */
@@ -97,7 +109,7 @@ export function activityAt(thread: ListThread, now: number): number {
 
 /**
  * Pinned first, then each custom section in server order (empty ones too, so a
- * new section shows), then everything else by date bucket or by `labelOf`.
+ * new section shows), then everything else by date bucket, by status or by `labelOf`.
  * Children sit under their parent wherever it is placed, unless pinned or put
  * in another section on their own; a child whose parent is not listed stands alone.
  * Workflow agents sit under the thread that owns them, grouped per workflow; one
@@ -179,31 +191,39 @@ export function buildLayout<T extends ListThread>(
     (thread) => thread.sectionId === null || !sectionIds.has(thread.sectionId),
   );
 
-  const rest = new Map<string, { key: string; label: string; threads: T[] }>();
+  const layout = {
+    pinned: pinned.map(root),
+    sections: sectioned.map((group) => ({ key: group.key, label: group.label, nodes: group.threads.map(root) })),
+  };
+  // Date and status groups are seeded in their own order; project groups keep first-seen
+  // order, which is newest activity first.
+  const rest = new Map<string, Group<T>>();
   if (options.groupBy === "date") {
-    for (const bucket of BUCKET_ORDER) {
-      rest.set(bucket, { key: bucket, label: BUCKET_LABELS[bucket], threads: [] });
-    }
+    for (const key of BUCKET_ORDER) rest.set(key, { key, label: BUCKET_LABELS[key], nodes: [] });
+  } else if (options.groupBy === "status") {
+    for (const { key, label } of LANES) rest.set(key, { key, label, nodes: [] });
   }
-  for (const thread of loose) {
+  for (const item of loose.map(root)) {
     const key =
       options.groupBy === "date"
-        ? dateBucket(activityAt(thread, now), now)
-        : options.labelOf(thread);
-    // Date groups were seeded above with their labels; a project key is its label.
-    const group = rest.get(key) ?? { key, label: key, threads: [] };
-    group.threads.push(thread);
+        ? dateBucket(activityAt(item.thread, now), now)
+        : options.groupBy === "status"
+          ? laneOf(item)
+          : options.labelOf(item.thread);
+    const group = rest.get(key) ?? { key, label: key, nodes: [] };
+    group.nodes.push(item);
     rest.set(key, group);
   }
+  return { ...layout, rest: [...rest.values()].filter((group) => group.nodes.length > 0) };
+}
 
-  return {
-    pinned: pinned.map(root),
-    sections: sectioned.map((group) => ({ ...group, nodes: group.threads.map(root) })),
-    // Project groups keep first-seen order, which is newest activity first.
-    rest: [...rest.values()]
-      .filter((group) => group.threads.length > 0)
-      .map((group) => ({ key: group.key, label: group.label, nodes: group.threads.map(root) })),
-  };
+/** A row's status group: the most urgent state among it and everything under it. */
+export function laneOf<T extends ListThread>(node: TreeNode<T>): Lane {
+  const { needs, failed, running } = summarizeAgents([node]);
+  if (needs > 0) return "needs";
+  if (failed > 0) return "failed";
+  if (running > 0) return "running";
+  return node.thread.isUnread ? "unread" : "idle";
 }
 
 /**
