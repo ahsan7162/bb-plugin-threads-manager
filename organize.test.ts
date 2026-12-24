@@ -681,6 +681,8 @@ test("a part's lists come apart into items, each with what is under it and what 
 test("a prompt keeps its lines, and the signs Markdown would take; a report its <words>", () => {
   assert.equal(asTyped("- Not kit.*, app.*, `a*b*c` or <name>\n**Never** ~46"), "- Not kit.\\*, app.\\*, `a*b*c` or \\<name>  \n**Never** \\~46  ");
   assert.equal(asTyped("```\n<a>\n```\n* one"), "```\n<a>\n```\n* one  ");
+  assert.equal(asTyped("$a$ f[i](j) [docs](https://a.b)"), "\\$a\\$ f\\[i](j) [docs](https://a.b)  ");
+  assert.equal(asTyped("src/__tests__/a.ts, __init__.py, snake_case, a\\.b"), "src/\\_\\_tests\\_\\_/a.ts, \\_\\_init\\_\\_.py, snake_case, a\\\\.b  ");
   assert.equal(withTags("Sends <finding>, `<b>` and *this*<br> <https://a.b>"), "Sends \\<finding>, `<b>` and *this*<br> <https://a.b>");
 });
 

@@ -864,8 +864,8 @@ function keepSigns(text: string, signs: RegExp, end = ""): string {
 }
 /** A report's Markdown with words like "<name>" kept: they would be dropped as unknown HTML tags. */
 export const withTags = (text: string) => keepSigns(text, /<(?!br\s*\/?>|https?:|mailto:)/g);
-/** A prompt as Markdown that looks as it was typed: its lines stay lines, and "kit.*, app.*", "<name>" and "~46" stay whole. */
-export const asTyped = (text: string) => keepSigns(text, /[<~]|(?<!\*)\*(?!\*)/g, "  ");
+/** A prompt as Markdown that looks as it was typed: its lines stay lines, and "kit.*, app.*", "<name>", "~46", "a\.b", "$a$", "f[i](j)" and "__tests__" stay whole. */
+export const asTyped = (text: string) => keepSigns(text, /[<~\\&$]|\[(?=[^\]]*\]\((?!https?:))|(?<!\*)\*(?!\*)|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "  ");
 
 /** The images a text names, by file name and in that order, among those the subagent looked at: its last look at each. */
 export function imagesNamedIn(text: string, steps: readonly SubagentStep[]): SubagentStep[] {
