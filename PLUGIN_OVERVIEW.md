@@ -1,4 +1,4 @@
-Replaces bb's sidebar thread list with one you can work from: see what every thread is doing right now, read its last reply and answer it, all without leaving the thread you have open.
+Replaces bb's sidebar thread list. Each thread gets an avatar that moves with its state, and you can read and answer one thread while another stays open.
 
 ## What you get
 

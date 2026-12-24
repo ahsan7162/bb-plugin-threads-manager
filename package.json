@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Thread organizer",
-    "description": "See what every thread is doing now, peek at its last reply and answer from the sidebar. Search, snooze, drag, bulk actions, and grouping by date, project or status.",
+    "description": "See what every thread is doing, peek at its reply and answer from the sidebar. Search, snooze and group by date, project or status.",
     "branding": {
       "icon": "ListView"
     },
@@ -61,7 +61,7 @@
     "tailwind-merge": "^3.7.0",
     "vaul": "^1.1.2"
   },
-  "description": "See what every thread is doing now, peek at its last reply and answer from the sidebar. Search, snooze, drag, bulk actions, and grouping by date, project or status.",
+  "description": "See what every thread is doing, peek at its reply and answer from the sidebar. Search, snooze and group by date, project or status.",
   "scripts": {
     "test": "node --test organize.test.ts",
     "typecheck": "tsc"
