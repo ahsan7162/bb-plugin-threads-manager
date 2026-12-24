@@ -8,11 +8,12 @@ Replaces bb's sidebar thread list with one you can work from: see what every thr
 - **Snooze:** put a thread away for an hour, until tomorrow, until Monday or until it has news. It comes back by itself.
 - **Do several at once:** select rows to mark read, snooze or archive together, and drag rows between sections or to reorder pins.
 - **Layout:** Pinned threads first, then your own sections, then everything else by **Date**, **Project** or **Status**, with full or compact rows. Create, rename and delete sections from the list.
-- **Status at a glance:** a line at the top counts threads that need you, failed, are running or are unread. Click a count to show only those threads, or **Next** to open the one that most needs you.
-- **A state pill on every row:** run time while a thread works, counting each second; the local time a thread started waiting for input or for its machine; queued, starting, provisioning or stopping; error; or finished and not read yet. Idle threads you have read show how long ago they were active.
+- **Avatars that show the state:** one per thread, the AI provider's logo with a ring around it that turns while it runs, knocks when it needs you, breaks when it fails and closes with a small celebration when it is done. Hover it for the model, how much effort it uses, the current step and the run time.
+- **Status at a glance:** chips at the top count threads that need you, failed, are running or are unread. Click one to show only those threads, or **Next** to open the one that most needs you.
+- **A time on every row:** run time while a thread works; the local time a thread started waiting for input or for its machine; queued, starting, provisioning or stopping; error; or finished and not read yet. Idle threads you have read show how long ago they were active.
 - **Where it runs:** the project, or for a thread started in a folder of many repos, the repo the agent worked in.
-- **Pull requests:** the PR on a worktree thread's branch, the PRs the thread opened with `gh pr create`, and the PRs you linked in your messages. The row shows the newest PR's state, with a dot for failing checks, merge conflicts, requested changes or unresolved comments. Hover for every PR's checks, review, comments and lines changed, three at a time with arrows for more.
-- **Agents:** spawned threads, forks and workflow agents sit under the thread that started them, folded behind a pill with their count and most urgent state. Claude Code subagents are listed too, with steps and run time; click one to open its prompt, steps and report.
+- **Pull requests:** the PR on a worktree thread's branch, the PRs the thread opened with `gh pr create`, and the PRs you linked in your messages. The row says where the PR stands, such as "3 checks failing" or "Waiting for review". Hover for its way to a merge: checks, review, comments and conflicts, and the lines changed.
+- **Agents:** spawned threads, forks and workflow agents sit under the thread that started them, folded behind a row of beads coloured by state. Claude Code subagents are listed too, with steps and run time; click one to open its prompt, steps and report.
 
 ## Requirements
 
