@@ -23,7 +23,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { githubPrStatus, rpcContract, type PullRequest } from "./contract";
 import { useRowDrag } from "./drag";
-import { useListMotion } from "./motion";
+import { GLOW, ORB_ENTER, ROW_ENTER, SPRING, staggerOf, useListMotion } from "./motion";
 import {
   activityAt,
   agentNodes,
@@ -71,7 +71,7 @@ import {
   useIsClaudeThread,
 } from "./subagent-tab";
 import { AgentCard, StepText } from "./hover-card";
-import { StepPoller, useStep } from "./live-step";
+import { Elapsed, StepPoller, useStep } from "./live-step";
 import { DONE, FAILED, Orb, RUNNING, STATUS_LOOKS, ThreadOrb, textColourOf } from "./orb";
 import { Peek } from "./peek";
 import { MY_PRS_PLUGIN, PrCard, PrSummary } from "./pull-requests";
@@ -131,17 +131,7 @@ function useMyPrsAvailable(tick: number): boolean {
   }, [sdk, tick]);
   return available;
 }
-/**
- * A row arriving in a group (it opened, or the thread moved in) rises 10px and settles, staggered
- * by --stagger; its orb pops in with it. Reduced motion keeps a 150ms fade only.
- */
-const ROW_ENTER =
-  "animate-in fade-in slide-in-from-bottom-2.5 duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] [--tw-animation-fill-mode:both] [--tw-animation-delay:var(--stagger)] motion-reduce:duration-150 motion-reduce:[--tw-enter-translate-y:0] motion-reduce:[--tw-animation-delay:0s]";
-const ORB_ENTER = "animate-[tl-pop_480ms_cubic-bezier(0.22,1,0.36,1)_var(--stagger)_backwards] motion-reduce:animate-none";
-/** Stagger 35ms per row, capped at 7 rows (245ms) so a long group never waits on its tail. */
-const staggerOf = (index: number) => `${Math.min(index, 7) * 35}ms`;
-/** What springs: it goes a little past its mark and comes back. */
-const SPRING = "ease-[cubic-bezier(0.34,1.56,0.64,1)]";
+
 /** A row's measures by its depth. The orb, the padding and the tree's rail all follow them. */
 const ROOT_SIZE = "[--orb:32px] [--pad:9px] group-data-compact/list:[--orb:24px] group-data-compact/list:[--pad:4px]";
 const AGENT_SIZE = "[--orb:26px] [--pad:8px] group-data-compact/list:[--orb:24px] group-data-compact/list:[--pad:4px]";
@@ -650,7 +640,7 @@ function OrganizerList({
         ref={glow}
         aria-hidden
         style={{ opacity: 0 }}
-        className="pointer-events-none absolute top-0 left-0 rounded-xl bg-state-hover bg-[radial-gradient(110px_circle_at_var(--x,50%)_var(--y,50%),color-mix(in_oklab,var(--primary)_13%,transparent),transparent)] transition-[transform,width,height,opacity] duration-280 ease-[cubic-bezier(0.3,1.35,0.5,1)] motion-reduce:transition-none"
+        className={GLOW}
       />
       <div className="sticky top-0 z-20 -mx-2 flex flex-col gap-2.5 bg-sidebar px-2 pt-1 pb-2">
         <SearchField field={searchField} count={looked.length} onSearch={(text) => startTransition(() => setQuery(text))} onOpen={openFirst} />
@@ -1696,26 +1686,6 @@ function StateLine({ badge, since }: { badge: RowBadge; since: number }) {
     </>
   ) : (
     `${badge.label} since ${formatClock(since)}`
-  );
-}
-
-/** Time since `since`, ticking every second on its own so the list doesn't re-render. A digit that changes rolls in. */
-function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const text = formatDuration(now - since);
-  return (
-    <span className="inline-flex" aria-label={text}>
-      {[...text].map((char, i) => (
-        // From the end, so a longer time doesn't renew every digit.
-        <span key={`${text.length - i}${char}`} aria-hidden className="whitespace-pre animate-in fade-in slide-in-from-bottom-2 duration-250 ease-out motion-reduce:animate-none">
-          {char}
-        </span>
-      ))}
-    </span>
   );
 }
 
