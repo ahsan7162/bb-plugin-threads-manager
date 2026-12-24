@@ -1,4 +1,4 @@
-// One Claude Code subagent's report, steps and prompt: a plugin page in the main area
+// One Claude Code subagent's report, changed files, steps and prompt: a plugin page in the main area
 // (what a sidebar row opens), or a tab beside its thread's chat (the open thread's menu, Open
 // subagent; only thread actions are handed the thread view's panel, so that is the way in).
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -15,12 +15,12 @@ import {
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
-import { ALL_STEPS, formatAge, formatTook, isFiltering, matchesStep, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
+import { ALL_STEPS, changedFilesOf, formatAge, formatTook, isFiltering, matchesStep, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
 import { Aura, ModelFacts, NowLine, rise } from "./hover-card";
 import { Elapsed } from "./live-step";
 import { GLOW, ORB_ENTER, ROW_ENTER, SPRING, staggerOf, useListMotion } from "./motion";
 import { Orb, textColourOf, type StatusLook } from "./orb";
-import { Doc } from "./subagent-doc";
+import { Doc, FileChanges } from "./subagent-doc";
 import { Activity, StepFilters, StepList } from "./subagent-steps";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -270,6 +270,7 @@ function SubagentView({ threadId, subagentId, visible }: { threadId: string; sub
 
 const PARTS = [
   { id: "report", label: "Report" },
+  { id: "files", label: "Files" },
   { id: "steps", label: "Steps" },
   { id: "prompt", label: "Prompt" },
 ] as const;
@@ -294,6 +295,7 @@ function SubagentDetail({
   const running = agent.state === "running";
   // A step still open when its subagent ended never got its result.
   const steps = running ? detail.steps : detail.steps.map((step) => (step.state === "running" ? { ...step, state: "done" as const } : step));
+  const files = changedFilesOf(steps);
   // Chosen once: a report that comes while you read the steps marks its tab and leaves you there.
   const [part, setPart] = useState<Part>(report ? "report" : "steps");
   const [reportSeen, setReportSeen] = useState(report !== null);
@@ -401,12 +403,12 @@ function SubagentDetail({
             show(next.id);
             document.getElementById(`${id}-${next.id}`)?.focus();
           }}
-          className="relative grid grid-cols-3 rounded-xl border border-border p-0.5 text-xs"
+          className="relative grid grid-cols-4 rounded-xl border border-border p-0.5 text-xs"
         >
           <span
             aria-hidden
             style={{ transform: `translateX(${PARTS.findIndex((p) => p.id === part) * 100}%)` }}
-            className="absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-[10px] bg-state-active transition-transform duration-350 ease-[cubic-bezier(0.34,1.4,0.64,1)] motion-reduce:transition-none"
+            className="absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/4)] rounded-[10px] bg-state-active transition-transform duration-350 ease-[cubic-bezier(0.34,1.4,0.64,1)] motion-reduce:transition-none"
           />
           {PARTS.map(({ id: one, label }) => (
             <button
@@ -424,6 +426,7 @@ function SubagentDetail({
               )}
             >
               {label}
+              {one === "files" && files.length > 0 ? <span className="tabular-nums opacity-70"> {files.length}</span> : null}
               {one === "report" && report !== null && !reportSeen ? (
                 <span className="size-2 rounded-full bg-success-foreground animate-[tl-pop_420ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none" role="img" aria-label="new" />
               ) : null}
@@ -465,6 +468,12 @@ function SubagentDetail({
             <Doc text={report} threadId={threadId} subagentId={agent.id} steps={steps} />
           ) : (
             <Nothing title="No report" text={running ? "It writes one when it finishes." : "It ended without one."} />
+          )
+        ) : part === "files" ? (
+          files.length > 0 ? (
+            <FileChanges files={files} threadId={threadId} subagentId={agent.id} />
+          ) : (
+            <Nothing title="No files changed" text={running ? "One shows here once it is edited." : "It edited none with its own tools. A command may have."} />
           )
         ) : prompt ? (
           <Doc asIs text={prompt} threadId={threadId} subagentId={agent.id} steps={steps} />

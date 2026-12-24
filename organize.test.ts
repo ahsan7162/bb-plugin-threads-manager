@@ -14,6 +14,7 @@ import {
   asPatch,
   asTyped,
   blocksOf,
+  changedFilesOf,
   chaptersOf,
   foldSubagentTrace,
   foldSubagents,
@@ -683,10 +684,12 @@ test("a prompt keeps its lines, and the signs Markdown would take; a report its 
   assert.equal(withTags("Sends <finding>, `<b>` and *this*<br> <https://a.b>"), "Sends \\<finding>, `<b>` and *this*<br> <https://a.b>");
 });
 
-test("a report's words find the images the subagent looked at", () => {
+test("a subagent's edits add up by file, and a report's words find the images it looked at", () => {
   const step = (kind: StepKind, id: string, full: string, state: SubagentStep["state"] = "done"): SubagentStep => ({
     id, kind, icon: "", verb: "", text: full.slice(full.lastIndexOf("/") + 1), full, about: null, state, startedAt: 0, ms: null, lines: kind === "edit" ? { added: 3, removed: 1 } : null, seq: 0,
   });
+  const files = changedFilesOf([step("edit", "1", "/a/x.ts"), step("edit", "2", "/b/x.ts"), step("read", "3", "/a/x.ts"), step("edit", "4", "/a/x.ts"), step("edit", "5", "/a/x.ts", "failed")]);
+  assert.deepEqual(files.map((file) => [file.path, file.edits.map((edit) => edit.id), file.added, file.removed]), [["/a/x.ts", ["1", "4"], 6, 2], ["/b/x.ts", ["2"], 3, 1]]);
   const looks = [step("image", "1", "/s/a.png"), step("image", "2", "/s/b.png"), step("image", "3", "/s/a.png"), step("image", "4", "/s/c.png")];
   assert.deepEqual(imagesNamedIn("Shots: `c.png`, /s/a.png and data-b.png", looks).map((image) => image.id), ["4", "3"]);
 });

@@ -650,8 +650,9 @@ export function foldSubagentTrace(previous: SubagentTrace, id: string, events: r
     const done = type === "item/completed";
     const kind = STEP_KINDS[item.type] ?? "tool";
     const { verb, what } = stepWords(item, done);
-    const whole = wholeOf(item.command ?? item.path ?? (what || inputLine(item.arguments ?? {})));
-    const short = item.command === undefined ? what || (item.path === undefined ? whole : whole.slice(whole.lastIndexOf("/") + 1)) : whole.replace(CD_FIRST, "");
+    const path = item.path ?? item.changes?.[0]?.path;
+    const whole = wholeOf(item.command ?? path ?? (what || inputLine(item.arguments ?? {})));
+    const short = item.command === undefined ? what || (path === undefined ? whole : whole.slice(whole.lastIndexOf("/") + 1)) : whole.replace(CD_FIRST, "");
     const text = short.split("\n", 1)[0]!.slice(0, LINE_CAP);
     const started = steps.get(item.id)?.startedAt;
     steps.set(item.id, {
@@ -717,6 +718,27 @@ export function matchesStep(step: SubagentStep, { kinds, failed, slow, query }: 
     (!slow || (step.ms ?? 0) >= SLOW_MS) &&
     matchesQuery(queryTokens(query), [step.about, step.verb, step.text, step.full])
   );
+}
+
+/** A file a subagent changed, with every edit of it that worked, oldest first. */
+export interface ChangedFile {
+  path: string;
+  edits: SubagentStep[];
+  added: number;
+  removed: number;
+}
+export function changedFilesOf(steps: readonly SubagentStep[]): ChangedFile[] {
+  const files = new Map<string, ChangedFile>();
+  for (const step of steps) {
+    if (step.kind !== "edit" || step.state !== "done") continue;
+    const path = step.full ?? step.text;
+    const file = files.get(path) ?? { path, edits: [], added: 0, removed: 0 };
+    files.set(path, file);
+    file.edits.push(step);
+    file.added += step.lines?.added ?? 0;
+    file.removed += step.lines?.removed ?? 0;
+  }
+  return [...files.values()];
 }
 
 /** What a part of a report or prompt is about. */

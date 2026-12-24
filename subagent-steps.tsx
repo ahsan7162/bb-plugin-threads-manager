@@ -6,7 +6,7 @@ import { ALL_STEPS, chaptersOf, formatTook, isFiltering, matchesStep, type StepC
 import { Elapsed } from "./live-step";
 import { rise } from "./hover-card";
 import { SPRING } from "./motion";
-import { StepContent } from "./step-content";
+import { LineCounts, StepContent } from "./step-content";
 import { REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -351,9 +351,8 @@ function Step({ threadId, subagentId, step, target }: { threadId: string; subage
           <span className={cn((command || title !== null) && "font-mono text-[11.5px]", title !== null && "mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground")}>{homeless(step.text)}</span>
         )}
         {step.lines && step.state !== "running" ? (
-          <span className="ml-2 font-mono text-[11px] tabular-nums">
-            {step.lines.added > 0 ? <span className="text-success-foreground">+{step.lines.added}</span> : null}
-            {step.lines.removed > 0 ? <span className="text-destructive-text"> −{step.lines.removed}</span> : null}
+          <span className="ml-2">
+            <LineCounts {...step.lines} />
           </span>
         ) : null}
       </span>

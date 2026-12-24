@@ -1,4 +1,5 @@
-// A subagent's report and its prompt, taken apart so you see at a glance what is in there: what it comes down to, a tile for each part that jumps to it, then the parts.
+// A subagent's report, its prompt and the files it changed, each taken apart so you see at a glance
+// what is in there: what it comes down to, a tile for each part that jumps to it, then the parts.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Markdown, experimental_copyToClipboard as copyToClipboard } from "@get-bb/plugin-sdk/app";
 import {
@@ -7,6 +8,7 @@ import {
   imagesNamedIn,
   sectionsOf,
   withTags,
+  type ChangedFile,
   type DocItem,
   type DocTopic,
   type DocVerdict,
@@ -14,10 +16,10 @@ import {
 } from "./organize";
 import { Aura, rise } from "./hover-card";
 import { SPRING } from "./motion";
-import { StepContent, useSeen } from "./step-content";
+import { LineCounts, StepContent, useSeen } from "./step-content";
 import { REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
 import { Icon } from "@/components/ui/icon";
-import { cn } from "@/lib/utils";
+import { cn, formatHomePathForDisplay } from "@/lib/utils";
 
 interface Look {
   icon: string;
@@ -103,14 +105,51 @@ export function Doc({ text, asIs = false, threadId, subagentId, steps }: { text:
   );
 }
 
+/** The files the subagent edited, with all it did to each. */
+export function FileChanges({ files, threadId, subagentId }: { files: readonly ChangedFile[]; threadId: string; subagentId: string }) {
+  const sum = (key: "added" | "removed") => files.reduce((total, file) => total + file[key], 0);
+  const [added, removed] = [sum("added"), sum("removed")];
+  return (
+    <div className="flex flex-col gap-3">
+      <Lead title={`${plural(files.length, "file")} changed`} look={LOOKS.files}>
+        <Bar
+          parts={[
+            { id: "added", n: added, label: added === 1 ? "line in" : "lines in", colour: "text-success-foreground" },
+            { id: "removed", n: removed, label: removed === 1 ? "line out" : "lines out", colour: "text-destructive-text" },
+          ]}
+        />
+        <p className="text-xs leading-4 text-muted-foreground">Made with its edit tools. What its shell commands wrote has no diff to show.</p>
+      </Lead>
+      <Pieces
+        pieces={files.map(({ path, edits, ...lines }) => {
+          const cut = path.lastIndexOf("/");
+          const folder = formatHomePathForDisplay(path.slice(0, Math.max(0, cut)));
+          return {
+            look: LOOKS.files,
+            title: path.slice(cut + 1),
+            folder,
+            fact: (
+              <>
+                <LineCounts {...lines} />
+                {edits.length > 1 ? <span className="ml-2">{plural(edits.length, "edit")}</span> : null}
+              </>
+            ),
+            body: edits.map((edit) => <StepContent key={edit.id} bare threadId={threadId} subagentId={subagentId} step={edit} />),
+          };
+        })}
+      />
+    </div>
+  );
+}
+
 /** The first card: what it all comes down to. */
-function Lead({ title, action, children }: { title: string; action?: ReactNode; children?: ReactNode }) {
+function Lead({ title, look = LOOKS.lead, action, children }: { title: string; look?: Look; action?: ReactNode; children?: ReactNode }) {
   return (
     <section data-seen="" className="group/part relative overflow-hidden rounded-2xl border border-border bg-card px-4 py-4 @lg:px-6 @lg:py-5">
-      <Aura className={LOOKS.lead.colour} />
+      <Aura className={look.colour} />
       <div className="relative flex flex-col gap-3">
         <div className="flex items-start gap-3">
-          <Badge look={LOOKS.lead} />
+          <Badge look={look} />
           <h3 className="min-w-0 flex-1 self-center text-base leading-6 font-semibold tracking-tight text-balance @lg:text-lg">{title}</h3>
           {action}
         </div>
@@ -125,6 +164,7 @@ interface Piece {
   title: string;
   /** Its number, when the headings count. */
   number?: string;
+  folder?: string;
   fact: ReactNode;
   /** It waits for you. */
   loud?: boolean;
@@ -147,7 +187,7 @@ function Pieces({ pieces }: { pieces: readonly Piece[] }) {
         <nav aria-label="What is inside">
           {/* The last row's tiles grow to fill it. */}
           <ul className="flex flex-wrap gap-2">
-            {pieces.map(({ look, title, number, fact, loud }, i) => (
+            {pieces.map(({ look, title, number, folder, fact, loud }, i) => (
               <li key={i} {...rise(Math.min(i, 12))} className={cn("flex min-w-0 grow basis-[calc(50%-4px)] @lg:basis-[calc((100%-16px)/3)]", rise(0).className)}>
                 <button
                   type="button"
@@ -170,6 +210,7 @@ function Pieces({ pieces }: { pieces: readonly Piece[] }) {
                     {number ? `${number}. ` : null}
                     {title}
                   </span>
+                  {folder ? <span className="relative mt-0.5 max-w-full truncate text-[11px] leading-4 text-muted-foreground">{folder.split("/").slice(-2).join("/")}</span> : null}
                   <span className="relative mt-auto pt-1 text-xs leading-4 text-muted-foreground tabular-nums">{fact}</span>
                 </button>
               </li>
@@ -184,7 +225,7 @@ function Pieces({ pieces }: { pieces: readonly Piece[] }) {
   );
 }
 
-function PieceCard({ id, index, piece: { look, title, number, fact, loud, body }, flash }: { id: string; index: number; piece: Piece; flash: number }) {
+function PieceCard({ id, index, piece: { look, title, number, folder, fact, loud, body }, flash }: { id: string; index: number; piece: Piece; flash: number }) {
   const card = useRef<HTMLElement>(null);
   const seen = useSeen(card);
   const arrive = rise(Math.min(index + 2, 8));
@@ -213,6 +254,11 @@ function PieceCard({ id, index, piece: { look, title, number, fact, loud, body }
           <h3 id={`${id}-title`} className="text-[15px] leading-5 font-semibold tracking-tight wrap-anywhere">
             {title}
           </h3>
+          {folder ? (
+            <p className="mt-0.5 truncate font-mono text-[11px] leading-4 text-muted-foreground" title={folder}>
+              {folder}
+            </p>
+          ) : null}
         </div>
         {/* Under the title when both don't fit on a line. */}
         <span className="ml-12 shrink-0 text-xs text-muted-foreground tabular-nums @lg:ml-0">{fact}</span>

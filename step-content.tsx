@@ -176,6 +176,16 @@ function Picture({ src, name, changed }: { src: string; name: string; changed: b
   );
 }
 
+/** Lines put in and taken out. */
+export function LineCounts({ added, removed }: { added: number; removed: number }) {
+  return (
+    <span className="font-mono text-[11px] whitespace-nowrap tabular-nums">
+      {added > 0 ? <span className="text-success-foreground">+{added.toLocaleString("en")}</span> : null}
+      {removed > 0 ? <span className="text-destructive-text"> −{removed.toLocaleString("en")}</span> : null}
+    </span>
+  );
+}
+
 function Change({ path, patch, placed, cut, named }: { path: string; patch: string; placed: boolean; cut: boolean; named: boolean }) {
   const [whole, setWhole] = useState(false);
   const drawn = diffHeight(patch.split("\n").filter((line) => /^[ +-]/.test(line) && !/^(---|\+\+\+) /.test(line)).length);
