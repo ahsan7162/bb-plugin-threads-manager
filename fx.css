@@ -1,0 +1,64 @@
+/* The list's keyframes. Added to the stylesheet as is, not read by Tailwind: use them as animate-[tl-…]. */
+
+/* An orb's ring, while something runs. */
+@keyframes tl-orbit {
+  to { transform: rotate(360deg); }
+}
+@keyframes tl-breathe {
+  50% { transform: scale(1.12); }
+}
+/* Needs you: a knock, then quiet, while a ring spreads. */
+@keyframes tl-knock {
+  0%, 15%, 100% { transform: none; }
+  3% { transform: rotate(-13deg) scale(1.06); }
+  6% { transform: rotate(11deg) scale(1.06); }
+  9% { transform: rotate(-8deg); }
+  12% { transform: rotate(4deg); }
+}
+@keyframes tl-ripple {
+  0% { transform: scale(1); opacity: 0.6; }
+  55%, 100% { transform: scale(1.55); opacity: 0; }
+}
+/* Failed, once. */
+@keyframes tl-shake {
+  20%, 60% { transform: translateX(-3px); }
+  40%, 80% { transform: translateX(3px); }
+}
+/* Finished: the running arc closes into a circle, its check pops, sparks fly off. */
+@keyframes tl-draw {
+  from { stroke-dashoffset: 72; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes tl-pop {
+  from { transform: scale(0.3) rotate(-40deg); opacity: 0; }
+  60% { transform: scale(1.25) rotate(6deg); opacity: 1; }
+  to { transform: none; }
+}
+@keyframes tl-spark {
+  from { transform: rotate(var(--turn)) translateY(-12px) scale(1.2); opacity: 1; }
+  to { transform: rotate(var(--turn)) translateY(-28px) scale(0.3); opacity: 0; }
+}
+/* The logo says hello to the pointer. */
+@keyframes tl-hello {
+  25% { transform: rotate(-16deg) scale(1.15); }
+  55% { transform: rotate(12deg) scale(1.15); }
+  80% { transform: rotate(-4deg); }
+}
+/* A new step: one band of light over its words. */
+@keyframes tl-shimmer {
+  from { background-position: 130% 0; }
+  to { background-position: -40% 0; }
+}
+@keyframes tl-bead {
+  50% { transform: scale(0.72); opacity: 0.6; }
+}
+/* Things that arrive: a card's lines, a meter's bars, a track's links, a row's buttons. */
+@keyframes tl-rise {
+  from { transform: translateY(10px); opacity: 0; }
+}
+@keyframes tl-grow {
+  from { transform: scaleY(0.15); }
+}
+@keyframes tl-fill {
+  from { transform: scaleX(0.02); }
+}
