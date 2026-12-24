@@ -485,17 +485,27 @@ export function foldSubagents(previous: readonly Subagent[], events: readonly Su
   return [...agents.values()];
 }
 
+/** What a step is, by the item bb stored for it; "tool" for every tool without a kind of its own. */
+export type StepKind = "message" | "command" | "read" | "edit" | "image" | "tool";
 /** One line of a subagent's trace: a step as bb's timeline names it, or a message it wrote. */
 export interface SubagentStep {
   id: string;
-  kind: "step" | "message";
-  /** bb's icon for the step. */
+  kind: StepKind;
   icon: string;
-  /** One line for a step ("Ran command git status"); the whole text for a message. */
+  /** bb's words for it: "Ran command", "Read file". */
+  verb: string;
+  /** What it acts on, on one line; a message's Markdown. */
   text: string;
-  /** The step's full title when `text` had to cut it to one line. */
+  /** The whole of it when `text` had to leave some out. */
   full: string | null;
   state: "running" | "done" | "failed";
+  startedAt: number;
+  /** Null while it runs, or when bb did not measure it. */
+  ms: number | null;
+  /** Lines an edit put in and took out; null for any other step. */
+  lines: { added: number; removed: number } | null;
+  /** The event it was last read from, where an edit's diff is. */
+  seq: number;
 }
 export interface SubagentTrace {
   steps: SubagentStep[];
@@ -507,7 +517,9 @@ export interface SubagentTrace {
 }
 /** A thread event, trimmed to the fields a subagent's trace reads. */
 export interface TraceEvent {
+  seq: number;
   type: string;
+  at: number;
   sessionId?: string;
   item: {
     type: string;
@@ -519,6 +531,9 @@ export interface TraceEvent {
     familyId?: string;
     taskType?: string;
     arguments?: { message?: unknown };
+    command?: string;
+    path?: string;
+    changes?: { path: string; diff?: string }[];
     presentation?: { label?: { pending?: string; completed?: string }; title?: string; detail?: string; icon?: { glyph?: string } };
   };
 }
@@ -540,8 +555,26 @@ export function currentStep(item: TraceEvent["item"]): string | null {
   return `${verb.replace(/^Running command$/, "Running")} ${line}`.trim().slice(0, 200);
 }
 
+/** The changed lines of a diff, without its "---" and "+++" header. */
+function changedLines(diff: string): string[] {
+  const lines = diff.replace(/\n$/, "").split("\n");
+  return lines[0]!.startsWith("--- ") && lines[1]?.startsWith("+++ ") ? lines.slice(2) : lines;
+}
+function countLines(changes: readonly { diff?: string }[]): { added: number; removed: number } {
+  const lines = changes.flatMap(({ diff }) => (diff ? changedLines(diff) : []));
+  const count = (sign: string) => lines.filter((line) => line.startsWith(sign)).length;
+  return { added: count("+"), removed: count("-") };
+}
+
 export const EMPTY_TRACE: SubagentTrace = { steps: [], report: null, sessionId: null, agentId: null };
+/** The most of a command, path or title a trace keeps. */
 const FULL_CAP = 2000;
+const LINE_CAP = 300;
+/** The whole of a step as a trace keeps it. */
+const wholeOf = (what: string) => (what.trim().length > FULL_CAP ? `${what.trim().slice(0, FULL_CAP)}…` : what.trim());
+const STEP_KINDS: Record<string, StepKind> = { commandExecution: "command", fileRead: "read", fileChange: "edit", imageView: "image" };
+/** "cd somewhere && " opens most of an agent's commands and says nothing about them. */
+const CD_FIRST = /^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&\s*/;
 
 /**
  * Folds `item/started` and `item/completed` events into the trace of subagent `id`: its
@@ -551,7 +584,7 @@ const FULL_CAP = 2000;
 export function foldSubagentTrace(previous: SubagentTrace, id: string, events: readonly TraceEvent[]): SubagentTrace {
   const steps = new Map(previous.steps.map((step) => [step.id, step]));
   let { report, sessionId, agentId } = previous;
-  for (const { type, sessionId: session, item } of events) {
+  for (const { seq, type, at, sessionId: session, item } of events) {
     if (item.parentToolCallId !== id || item.type === "reasoning") continue;
     if (item.type === "backgroundTask") {
       if (item.taskType === "local_agent") {
@@ -565,18 +598,30 @@ export function foldSubagentTrace(previous: SubagentTrace, id: string, events: r
       continue;
     }
     if (item.type === "agentMessage") {
-      if (item.text) steps.set(item.id, { id: item.id, kind: "message", icon: "MessageSquare", text: item.text, full: null, state: "done" });
+      if (item.text) steps.set(item.id, { id: item.id, kind: "message", icon: "MessageSquare", verb: "", text: item.text, full: null, state: "done", startedAt: at, ms: null, lines: null, seq });
       continue;
     }
     const done = type === "item/completed";
-    const { verb, what, line } = stepWords(item, done);
+    const kind = STEP_KINDS[item.type] ?? "tool";
+    const { verb, what } = stepWords(item, done);
+    const whole = wholeOf(item.command ?? item.path ?? what);
+    const short = item.command === undefined ? what || whole.slice(whole.lastIndexOf("/") + 1) : whole.replace(CD_FIRST, "");
+    const text = short.split("\n", 1)[0]!.slice(0, LINE_CAP);
+    const started = steps.get(item.id)?.startedAt;
     steps.set(item.id, {
       id: item.id,
-      kind: "step",
-      icon: item.presentation?.icon?.glyph ?? "Wrench",
-      text: `${verb} ${line}`.trim(),
-      full: line === what ? null : `${verb} ${what}`.slice(0, FULL_CAP),
+      kind,
+      // bb stores no words or icon for an image it looked at.
+      icon: item.presentation?.icon?.glyph ?? (kind === "image" ? "Eye" : "Wrench"),
+      verb: kind === "image" ? "Viewed image" : verb,
+      text,
+      full: text === whole ? null : whole,
       state: !done ? "running" : item.status === "failed" || item.status === "error" ? "failed" : "done",
+      startedAt: started ?? at,
+      // bb stores both ends of an image view at once: 0 is not a time it took.
+      ms: (done && started !== undefined && at - started) || null,
+      lines: kind === "edit" ? countLines(item.changes ?? []) : null,
+      seq,
     });
   }
   return { steps: [...steps.values()], report, sessionId, agentId };
@@ -587,6 +632,22 @@ export function withReport(trace: SubagentTrace, finished: boolean): SubagentTra
   if (trace.report !== null || !finished) return trace;
   const last = [...trace.steps].reverse().find((step) => step.kind === "message");
   return last ? { ...trace, report: last.text, steps: trace.steps.filter((step) => step !== last) } : trace;
+}
+
+/** Steps as chapters: what the subagent said, and what it did after saying it. Null: it said nothing first. */
+export interface StepChapter {
+  id: string;
+  message: SubagentStep | null;
+  steps: SubagentStep[];
+}
+export function chaptersOf(steps: readonly SubagentStep[]): StepChapter[] {
+  const chapters: StepChapter[] = [];
+  for (const step of steps) {
+    if (step.kind === "message") chapters.push({ id: step.id, message: step, steps: [] });
+    else if (chapters.length === 0) chapters.push({ id: step.id, message: null, steps: [step] });
+    else chapters[chapters.length - 1]!.steps.push(step);
+  }
+  return chapters;
 }
 
 /** The prompt in a Claude Code transcript's first line (the user message that started the agent). */
@@ -634,6 +695,16 @@ export function formatDuration(ms: number): string {
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** Down to the second, for a step or a run you watch: "0.4s", "42s", "14m 05s", "1h 05m". */
+export function formatTook(ms: number): string {
+  if (ms < 9_950) return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${two(s % 60)}s` : `${Math.floor(m / 60)}h ${two(m % 60)}m`;
 }
 
 /** How long ago, as one short unit for a row's right edge: now, 4m, 3h, 2d, 5w, 1y. */

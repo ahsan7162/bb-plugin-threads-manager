@@ -58,6 +58,8 @@ const subagentEventSchema = z.object({
 // contents are dropped here; the trace shows bb's one-line summary of each step.
 const traceEventSchema = z.object({
   type: z.string(),
+  seq: z.coerce.number(),
+  createdAt: z.number(),
   data: z.object({
     providerThreadId: z.string().optional(),
     item: z.object({
@@ -70,6 +72,9 @@ const traceEventSchema = z.object({
       familyId: z.string().optional(),
       taskType: z.string().optional(),
       arguments: z.object({ message: z.unknown().optional() }).passthrough().optional(),
+      command: z.string().optional(),
+      path: z.string().optional(),
+      changes: z.array(z.object({ path: z.string(), diff: z.string().optional() })).optional(),
       presentation: z
         .object({
           label: z.object({ pending: z.string().optional(), completed: z.string().optional() }).optional(),
@@ -446,7 +451,7 @@ export default async function plugin(bb: BbPluginApi) {
           const parsed = traceEventSchema.safeParse(event);
           if (!parsed.success) continue;
           const { item, providerThreadId } = parsed.data.data;
-          events.push({ type: parsed.data.type, sessionId: providerThreadId, item });
+          events.push({ seq: parsed.data.seq, type: parsed.data.type, at: parsed.data.createdAt, sessionId: providerThreadId, item });
           // Its task's completion is the subagent's last event.
           if (parsed.data.type === "item/backgroundTask/completed" && item.parentToolCallId === agent.id) ended = true;
         }
@@ -533,9 +538,10 @@ export default async function plugin(bb: BbPluginApi) {
       if (agent === null) return { agent: null, prompt: null, steps: [], report: null };
       const trace = withReport(await traceFor(threadId, agent), agent.state === "done" || agent.state === "failed");
       const finished = agent.state === "done" || agent.state === "failed";
-      const head =
-        trace.sessionId !== null && trace.agentId !== null ? await headFor(trace.sessionId, trace.agentId, finished) : null;
-      return { agent, prompt: head?.prompt ?? null, steps: trace.steps, report: trace.report };
+      const { sessionId, agentId, steps, report } = trace;
+      if (sessionId === null || agentId === null) return { agent, prompt: null, steps, report };
+      const { prompt } = await headFor(sessionId, agentId, finished);
+      return { agent, prompt, steps, report };
     },
     modelInfo: async ({ threadId, providerId, subagentId }) => {
       let model: string | null = null;

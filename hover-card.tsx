@@ -2,7 +2,7 @@
 // agent. A card grows out of what it belongs to and its lines arrive one after another.
 import { useRef, useState, type ReactNode } from "react";
 import * as HoverCard from "@radix-ui/react-hover-card";
-import { experimental_useProviders as useProviders, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { experimental_useProviders as useProviders, experimental_useRpcQuery as useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
 import { useStep } from "./live-step";
 import { Icon } from "@/components/ui/icon";
@@ -104,11 +104,8 @@ export function AgentCard({
   subagentId?: string;
   trigger: ReactNode;
   disabled?: boolean;
-  /** Left out where the page around it already says all this. */
-  about?: { orb: ReactNode; title: string; colour: string; state: ReactNode; place: string | null; running: boolean };
+  about: { orb: ReactNode; title: string; colour: string; state: ReactNode; place: string | null; running: boolean };
 }) {
-  const { providers } = useProviders();
-  const provider = providers.find((p) => p.id === providerId);
   const [open, setOpen] = useState(false);
   const query = useRpcQuery({
     contract: rpcContract,
@@ -128,34 +125,21 @@ export function AgentCard({
       }}
       className="w-76"
     >
-      {about ? (
-        <div className="relative">
-          <Aura className={about.colour} />
-          <div className="relative flex items-center gap-4 px-4 pt-4 pb-3.5 [--orb:56px]">
-            {about.orb}
-            <div {...rise(0)} className={cn("min-w-0 flex-1", rise(0).className)}>
-              <p className="line-clamp-3 text-sm leading-5 font-medium text-balance">{about.title}</p>
-              <p className={cn("mt-1 text-xs leading-4 tabular-nums", about.colour)}>{about.state}</p>
-            </div>
+      <div className="relative">
+        <Aura className={about.colour} />
+        <div className="relative flex items-center gap-4 px-4 pt-4 pb-3.5 [--orb:56px]">
+          {about.orb}
+          <div {...rise(0)} className={cn("min-w-0 flex-1", rise(0).className)}>
+            <p className="line-clamp-3 text-sm leading-5 font-medium text-balance">{about.title}</p>
+            <p className={cn("mt-1 text-xs leading-4 tabular-nums", about.colour)}>{about.state}</p>
           </div>
-          {about.running ? <NowDoing threadId={threadId} /> : null}
         </div>
-      ) : null}
-      <div style={rise(1).style} className={cn("flex items-end gap-4 px-4 py-3.5", about && "border-t border-border", rise(1).className)}>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-xs leading-4 text-muted-foreground">
-            {[provider?.displayName ?? providerId, info?.agentType].filter(Boolean).join(" · ")}
-          </p>
-          {info === undefined ? (
-            <span className="mt-1.5 block h-4 w-24 animate-pulse rounded bg-state-hover motion-reduce:animate-none" aria-label="Loading model" />
-          ) : (
-            <p className="mt-0.5 truncate text-base leading-6 font-semibold tracking-tight">{info.modelName ?? info.model ?? "Model not recorded"}</p>
-          )}
-          {info?.model && info.modelName ? <p className="truncate font-mono text-[11px] leading-4 text-muted-foreground">{info.model}</p> : null}
-        </div>
-        {info?.reasoningLevel ? <Effort levels={provider?.reasoningLevels ?? []} level={info.reasoningLevel} /> : null}
+        {about.running ? <NowDoing threadId={threadId} /> : null}
       </div>
-      {about?.place ? (
+      <div style={rise(1).style} className={cn("border-t border-border px-4 py-3.5", rise(1).className)}>
+        <ModelFacts providerId={providerId} info={info} />
+      </div>
+      {about.place ? (
         <p style={rise(2).style} className={cn("flex items-center gap-2 border-t border-border px-4 py-2.5 text-xs leading-4 text-muted-foreground", rise(2).className)}>
           <Icon name="Folder" className="size-3.5 shrink-0" aria-hidden />
           <span className="truncate">{about.place}</span>
@@ -165,13 +149,38 @@ export function AgentCard({
   );
 }
 
+/** What it runs on and how hard it thinks; undefined `info` is still loading. */
+export function ModelFacts({ providerId, info }: { providerId: string; info: PluginRpcResult<(typeof rpcContract)["modelInfo"]> | undefined }) {
+  const { providers } = useProviders();
+  const provider = providers.find((p) => p.id === providerId);
+  return (
+    <div className="flex items-end gap-4">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs leading-4 text-muted-foreground">{[provider?.displayName ?? providerId, info?.agentType].filter(Boolean).join(" · ")}</p>
+        {info === undefined ? (
+          <span className="mt-1.5 block h-4 w-24 animate-pulse rounded bg-state-hover motion-reduce:animate-none" aria-label="Loading model" />
+        ) : (
+          <p className="mt-0.5 truncate text-base leading-6 font-semibold tracking-tight">{info.modelName ?? info.model ?? "Model not recorded"}</p>
+        )}
+        {info?.model && info.modelName ? <p className="truncate font-mono text-[11px] leading-4 text-muted-foreground">{info.model}</p> : null}
+      </div>
+      {info?.reasoningLevel ? <Effort levels={provider?.reasoningLevels ?? []} level={info.reasoningLevel} /> : null}
+    </div>
+  );
+}
+
 function NowDoing({ threadId }: { threadId: string }) {
   const step = useStep(threadId);
-  return step ? (
-    <p className="relative mx-4 mb-3.5 truncate rounded-lg bg-sky-500/10 px-2.5 py-1.5 text-xs leading-4 text-sky-500">
+  return step ? <NowLine step={step} /> : null;
+}
+
+/** What something running is doing now, under its name in a card. */
+export function NowLine({ step, className }: { step: string; className?: string }) {
+  return (
+    <p className={cn("relative mx-4 mb-3.5 truncate rounded-lg bg-sky-500/10 px-2.5 py-1.5 text-xs leading-4 text-sky-500", className)}>
       <StepText step={step} />
     </p>
-  ) : null;
+  );
 }
 
 /** A running thread's step. Each new one slides in and a band of light passes over it once. */

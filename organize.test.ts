@@ -11,11 +11,13 @@ import {
   dateBucket,
   dropWrites,
   foldPathTo,
+  chaptersOf,
   foldSubagentTrace,
   foldSubagents,
   formatAge,
   formatClock,
   formatDuration,
+  formatTook,
   inferRepo,
   isSnoozed,
   laneOf,
@@ -42,6 +44,8 @@ import {
   type AgentThread,
   type ListThread,
   type RawPullRequest,
+  type StepKind,
+  type SubagentStep,
   type SubagentEvent,
   type TraceEvent,
   withReport,
@@ -502,34 +506,54 @@ test("subagent state comes from its local_agent task, merged across reads", () =
 });
 
 test("a subagent's trace: bb's step lines, its messages, and its handback as the report", () => {
-  const ev = (type: string, item: TraceEvent["item"], sessionId?: string): TraceEvent => ({ type, item, sessionId });
+  const ev = (type: string, item: TraceEvent["item"], sessionId?: string, at = 1_000): TraceEvent => ({ seq: at, type, at, item, sessionId });
   const look = (pending: string, completed: string, title: string) => ({ label: { pending, completed }, title, icon: { glyph: "Terminal" } });
-  const cmd = { type: "commandExecution", id: "c1", parentToolCallId: "d1", presentation: look("Running command", "Ran command", "git status\ngit log -1") };
+  const command = "cd /repo && git status\ngit log -1";
+  const cmd = { type: "commandExecution", id: "c1", parentToolCallId: "d1", command, presentation: look("Running command", "Ran command", "cd /repo && git…") };
   const first = foldSubagentTrace(EMPTY_TRACE, "d1", [
     ev("item/started", { type: "backgroundTask", id: "t1", taskType: "local_agent", familyId: "a123", parentToolCallId: "d1" }, "sess-1"),
     ev("item/started", cmd),
     ev("item/completed", { type: "reasoning", id: "r1", parentToolCallId: "d1" }),
     ev("item/started", { type: "commandExecution", id: "other", parentToolCallId: "d2", presentation: look("Running command", "Ran command", "ls") }),
   ]);
-  assert.deepEqual(first.steps.map((s) => [s.text, s.state, s.full]), [["Running command git status", "running", "Running command git status\ngit log -1"]]);
+  assert.deepEqual(first.steps.map((s) => [s.verb, s.text, s.state, s.full, s.ms]), [["Running command", "git status", "running", command, null]]);
   assert.deepEqual([first.sessionId, first.agentId], ["sess-1", "a123"]);
   // A later read completes the step in place and adds the rest.
   const second = foldSubagentTrace(first, "d1", [
-    ev("item/completed", { ...cmd, status: "completed" }),
-    ev("item/completed", { type: "fileChange", id: "f1", parentToolCallId: "d1", status: "failed", presentation: look("Editing file", "Edited file", "app.tsx") }),
+    ev("item/completed", { ...cmd, status: "completed" }, undefined, 3_500),
+    ev("item/completed", { type: "fileChange", id: "f1", parentToolCallId: "d1", status: "failed", changes: [{ path: "/repo/app.tsx", diff: "--- a/app.tsx\n+++ b/app.tsx\n-old\n+new\n+more\n" }], presentation: look("Editing file", "Edited file", "app.tsx") }),
+    ev("item/started", { type: "imageView", id: "i1", parentToolCallId: "d1", path: "/tmp/shots/after.png" }),
+    ev("item/completed", { type: "imageView", id: "i1", parentToolCallId: "d1", path: "/tmp/shots/after.png" }),
     ev("item/completed", { type: "agentMessage", id: "m1", parentToolCallId: "d1", text: "Found it." }),
     ev("item/completed", { type: "toolCall", id: "h1", tool: "SubagentHandback", parentToolCallId: "d1", arguments: { message: "**Done.**" } }),
   ]);
-  assert.deepEqual(second.steps.map((s) => [s.kind, s.text, s.state]), [
-    ["step", "Ran command git status", "done"],
-    ["step", "Edited file app.tsx", "failed"],
-    ["message", "Found it.", "done"],
+  assert.deepEqual(second.steps.map((s) => [s.kind, s.verb, s.text, s.state, s.ms]), [
+    ["command", "Ran command", "git status", "done", 2_500],
+    ["edit", "Edited file", "app.tsx", "failed", null],
+    ["image", "Viewed image", "after.png", "done", null],
+    ["message", "", "Found it.", "done", null],
   ]);
+  assert.deepEqual(second.steps.map((s) => s.lines), [null, { added: 2, removed: 1 }, null, null]);
   assert.equal(second.report, "**Done.**");
+  // A very long command is cut, and says so.
+  const long = foldSubagentTrace(EMPTY_TRACE, "d1", [ev("item/started", { ...cmd, command: "x".repeat(5_000) })]).steps[0]!;
+  assert.deepEqual([long.text.length, long.full?.length, long.full?.at(-1)], [300, 2_001, "…"]);
   // Without a handback, a finished subagent's last message is its report, shown once.
   const noHandback = { ...second, report: null };
   assert.equal(withReport(noHandback, false).report, null);
-  assert.deepEqual([withReport(noHandback, true).report, withReport(noHandback, true).steps.length], ["Found it.", 2]);
+  assert.deepEqual([withReport(noHandback, true).report, withReport(noHandback, true).steps.length], ["Found it.", 3]);
+});
+
+test("steps become chapters: each message opens one, and steps before the first have none", () => {
+  const step = (id: string, kind: StepKind = "command"): SubagentStep => ({ id, kind, icon: "", verb: "", text: id, full: null, state: "done", startedAt: 0, ms: null, lines: null, seq: 0 });
+  const shape = (steps: SubagentStep[]) => chaptersOf(steps).map((c) => [c.message?.id ?? null, c.steps.map((s) => s.id).join("")]);
+  assert.deepEqual(shape([]), []);
+  assert.deepEqual(shape([step("a"), step("b")]), [[null, "ab"]]);
+  assert.deepEqual(shape([step("a"), step("M", "message"), step("N", "message"), step("b"), step("c")]), [[null, "a"], ["M", ""], ["N", "bc"]]);
+});
+
+test("a step's or a watched run's time goes down to the second", () => {
+  assert.deepEqual([-5, 420, 9_960, 59_400, 59_600, 845_000, 3_900_000].map(formatTook), ["0.0s", "0.4s", "10s", "59s", "1m 00s", "14m 05s", "1h 05m"]);
 });
 
 test("a subagent transcript's first line is its prompt; its first assistant line names its model", () => {

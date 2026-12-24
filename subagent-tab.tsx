@@ -1,7 +1,7 @@
 // One Claude Code subagent's prompt, steps and report: a plugin page in the main area (what a
 // sidebar row opens), or a tab beside its thread's chat (the open thread's menu, Open subagent;
 // only thread actions are handed the thread view's panel, so that is the way in).
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Markdown,
   experimental_useAppPanel as useAppPanel,
@@ -12,12 +12,16 @@ import {
   useBbContext,
   useBbNavigate,
   type JsonValue,
+  type PluginRpcResult,
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
-import { formatDuration, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
-import { AgentCard } from "./hover-card";
-import { ProviderLogo, type StatusLook } from "./orb";
+import { formatAge, formatTook, shownSubagentState, subagentsCanRun, type Subagent, type SubagentState } from "./organize";
+import { Aura, ModelFacts, NowLine, rise } from "./hover-card";
+import { Elapsed } from "./live-step";
+import { GLOW, ORB_ENTER, ROW_ENTER, SPRING, staggerOf, useListMotion } from "./motion";
+import { Orb, textColourOf, type StatusLook } from "./orb";
+import { Activity, StepList } from "./subagent-steps";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
@@ -102,7 +106,7 @@ export function SubagentTab({ threadId, params }: { threadId: string; params: Js
   return subagentId ? (
     <SubagentView threadId={threadId} subagentId={subagentId} visible={visible} />
   ) : (
-    <SubagentList threadId={threadId} />
+    <SubagentList threadId={threadId} visible={visible} />
   );
 }
 
@@ -116,162 +120,345 @@ export function SubagentPage({ subPath }: { subPath: string }) {
   }
   const [threadId, subagentId] = ids;
   return (
-    <div className="h-full overflow-auto p-4 md:p-5">
+    <div className="h-full overflow-auto p-4 md:p-6">
       <div className="mx-auto w-full max-w-3xl">
         {ids.length === 2 && /^thr_[A-Za-z0-9]+$/.test(threadId!) && /^[A-Za-z0-9_-]{1,100}$/.test(subagentId!) ? (
-          <SubagentView threadId={threadId!} subagentId={subagentId!} visible />
+          // Keyed, so the next subagent starts on its own report.
+          <SubagentView key={subagentId} threadId={threadId!} subagentId={subagentId!} visible />
         ) : (
-          <p className="text-sm text-muted-foreground">Open a subagent from a thread's row in the thread list.</p>
+          <Nothing title="No subagent picked" text="Open one from its thread in the thread list." />
         )}
       </div>
     </div>
   );
 }
 
-/** Opened from the panel's new-tab menu: the thread's subagents, each opening its own tab. */
-function SubagentList({ threadId }: { threadId: string }) {
-  const panel = useAppPanel();
-  const key = `${threadId}@tab`;
-  const query = useRpcKeyedQuery({ contract: rpcContract, method: "subagents", keys: [key] });
-  const agents = [...(query.data?.[key]?.agents ?? [])].reverse();
-  if (query.isLoading) return <p className="text-xs text-muted-foreground">Loading…</p>;
-  if (agents.length === 0) return <p className="text-xs text-muted-foreground">No Claude Code subagents in this thread.</p>;
+/** Reads again on a timer while something runs in a view that shows, and once more when that stops: how it ended is not read yet. */
+function useRefresh(live: boolean, refetch: () => unknown) {
+  const latest = useRef(refetch);
+  latest.current = refetch;
+  const wasLive = useRef(live);
+  useEffect(() => {
+    if (wasLive.current && !live) void latest.current();
+    wasLive.current = live;
+    if (!live) return;
+    const timer = setInterval(() => void latest.current(), VIEW_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [live]);
+}
+
+/** It has no thread, so no logo of its own: a person says subagent. */
+const PERSON = <Icon name="UserRound" fallback="ChildThread" className="size-full" />;
+const stepCount = (n: number) => `${n} ${n === 1 ? "step" : "steps"}`;
+const ago = (time: number) => formatAge(Date.now() - time).replace(/^now$/, "just now").replace(/\d\w$/, "$& ago");
+
+/** Where there is nothing to show, says so with the same avatar, at rest. */
+function Nothing({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
   return (
-    <ul className="flex flex-col">
-      {agents.map((agent) => (
-        <li key={agent.id}>
-          <button
-            type="button"
-            onClick={() => panel.openTab({ tab: SUBAGENT_TAB, params: { subagentId: agent.id }, title: agent.label })}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors duration-150 ease-out hover:bg-state-hover"
-          >
-            <Icon name={SUBAGENT_LOOKS[agent.state].icon} className={cn("size-3.5 shrink-0", SUBAGENT_LOOKS[agent.state].className)} aria-hidden />
-            <span className="truncate">{agent.label}</span>
-            <span className="ml-auto shrink-0 text-xs text-muted-foreground">{agent.steps} steps</span>
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col items-center gap-1 px-4 py-14 text-center [--orb:64px]">
+      <span aria-hidden>
+        <Orb look={{ icon: "", className: "text-muted-foreground", label: title, ring: "dots" }}>{PERSON}</Orb>
+      </span>
+      <p {...rise(0)} className={cn("mt-4 text-sm font-medium", rise(0).className)}>
+        {title}
+      </p>
+      <p style={rise(1).style} className={cn("max-w-xs text-xs leading-5 text-balance text-muted-foreground", rise(1).className)}>
+        {text}
+      </p>
+      {children}
+    </div>
   );
 }
 
-const STEP_STATES = { running: SUBAGENT_LOOKS.running, failed: { ...SUBAGENT_LOOKS.failed, label: "Failed" } };
+function LoadFailed({ what, retry }: { what: string; retry: () => unknown }) {
+  return (
+    <Nothing title={`Couldn't load ${what}`} text="bb or this plugin did not answer.">
+      <button
+        type="button"
+        onClick={() => void retry()}
+        className="mt-3 cursor-pointer rounded-full bg-state-hover px-3.5 py-1.5 text-xs font-medium transition-[scale,background-color] duration-150 hover:bg-state-active active:scale-95"
+      >
+        Retry
+      </button>
+    </Nothing>
+  );
+}
+
+function Loading({ heights }: { heights: readonly number[] }) {
+  return (
+    <div role="status" aria-label="Loading" className="flex flex-col gap-3">
+      {heights.map((height, i) => (
+        <span key={i} style={{ height, animationDelay: `${i * 120}ms` }} className="animate-pulse rounded-2xl bg-state-hover motion-reduce:animate-none" />
+      ))}
+    </div>
+  );
+}
+
+/** Opened from the panel's new-tab menu: the thread's subagents, each opening its own tab. */
+function SubagentList({ threadId, visible }: { threadId: string; visible: boolean }) {
+  const panel = useAppPanel();
+  const thread = useSidebarThreads().threads.find((t) => t.id === threadId);
+  const list = useRef<HTMLDivElement>(null);
+  const glow = useRef<HTMLDivElement>(null);
+  const motion = useListMotion(list, glow);
+  const key = `${threadId}@tab`;
+  const query = useRpcKeyedQuery({ contract: rpcContract, method: "subagents", keys: [key] });
+  const canRun = thread ? subagentsCanRun(thread) : false;
+  const agents = [...(query.data?.[key]?.agents ?? [])].reverse().map((agent) => ({ ...agent, state: shownSubagentState(agent, canRun) }));
+  // Its thread can start another one at any time while it works.
+  useRefresh(visible && canRun, query.refetch);
+  if (query.data?.[key] === undefined) return query.error ? <LoadFailed what="the subagents" retry={query.refetch} /> : <Loading heights={[52, 52, 52]} />;
+  if (agents.length === 0) return <Nothing title="No subagents yet" text="When Claude hands part of the work to a subagent, it shows up here." />;
+  return (
+    <div ref={list} {...motion} className="relative flex flex-col gap-0.5 text-sm [--ground:var(--background)] [--orb:34px]">
+      <div ref={glow} aria-hidden style={{ opacity: 0 }} className={GLOW} />
+      {agents.map((agent, i) => {
+        const look = SUBAGENT_LOOKS[agent.state];
+        return (
+          <button
+            key={agent.id}
+            type="button"
+            data-glide={agent.id}
+            data-glow=""
+            onClick={() => panel.openTab({ tab: SUBAGENT_TAB, params: { subagentId: agent.id }, title: agent.label })}
+            style={{ ["--stagger" as string]: staggerOf(i) }}
+            className={cn(
+              "group/row relative flex w-full cursor-pointer items-center gap-3.5 rounded-xl px-2.5 py-2.5 text-left transition-[scale] duration-200 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring",
+              SPRING,
+              ROW_ENTER,
+            )}
+          >
+            <span data-orb="" className="shrink-0 transition-[scale] duration-200 ease-out">
+              <span className={cn("flex", ORB_ENTER)}>
+                <Orb look={look}>{PERSON}</Orb>
+              </span>
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[13px] leading-5 font-medium">{agent.label}</span>
+              <span className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
+                {stepCount(agent.steps)} · {agent.state === "running" ? "running" : ago(agent.startedAt + (agent.durationMs ?? 0))}
+              </span>
+            </span>
+            <Duration agent={agent} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums", agent.state === "running" ? "bg-sky-500/12 text-sky-500" : "text-muted-foreground")} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Ticks while it runs. Nothing when bb never saw it end: the time would only count up. */
+function Duration({ agent, className }: { agent: Subagent; className?: string }) {
+  if (agent.state === "started") return null;
+  return <span className={className}>{agent.durationMs === null ? <Elapsed since={agent.startedAt} format={formatTook} /> : formatTook(agent.durationMs)}</span>;
+}
 
 /** `visible`: the view shows (its tab is selected, or it is the page), so it may read live. */
 function SubagentView({ threadId, subagentId, visible }: { threadId: string; subagentId: string; visible: boolean }) {
-  const navigate = useBbNavigate();
   const { threads } = useSidebarThreads();
   const thread = threads.find((t) => t.id === threadId);
   const query = useRpcQuery({ contract: rpcContract, method: "subagentDetail", input: { threadId, subagentId } });
   const detail = query.data;
   const state = detail?.agent ? shownSubagentState(detail.agent, thread ? subagentsCanRun(thread) : false) : null;
-  // Read again while it runs and the tab shows; each read continues where the last stopped.
-  const refetch = useRef(query.refetch);
-  refetch.current = query.refetch;
   const live = visible && state === "running";
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => void refetch.current(), VIEW_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [live]);
+  // Each read continues where the last one stopped.
+  useRefresh(live, query.refetch);
+  if (detail === undefined) return query.error ? <LoadFailed what="this subagent" retry={query.refetch} /> : <Loading heights={[220, 44, 160]} />;
+  if (detail.agent === null || state === null) return <Nothing title="It is gone" text="This thread has no such subagent any more." />;
+  return <SubagentDetail threadId={threadId} threadTitle={thread?.displayTitle ?? "its thread"} agent={{ ...detail.agent, state }} live={live} detail={detail} />;
+}
 
-  if (detail === undefined) {
-    return query.error ? (
-      <p className="text-xs text-destructive-text">
-        Couldn't load this subagent.{" "}
-        <button type="button" className="cursor-pointer underline" onClick={() => void query.refetch()}>
-          Retry
-        </button>
-      </p>
-    ) : (
-      <p className="text-xs text-muted-foreground">Loading…</p>
-    );
-  }
-  if (detail.agent === null || state === null) {
-    return <p className="text-xs text-muted-foreground">This thread has no such subagent any more.</p>;
-  }
-  const { agent, prompt, steps, report } = detail;
-  const look = SUBAGENT_LOOKS[state];
+const PARTS = [
+  { id: "report", label: "Report" },
+  { id: "steps", label: "Steps" },
+  { id: "prompt", label: "Prompt" },
+] as const;
+type Part = (typeof PARTS)[number]["id"];
+
+function SubagentDetail({
+  threadId,
+  threadTitle,
+  agent,
+  live,
+  detail: { prompt, report, ...detail },
+}: {
+  threadId: string;
+  threadTitle: string;
+  /** Its state as shown. */
+  agent: Subagent;
+  live: boolean;
+  detail: PluginRpcResult<(typeof rpcContract)["subagentDetail"]>;
+}) {
+  const navigate = useBbNavigate();
+  const id = useId();
+  const running = agent.state === "running";
+  // A step still open when its subagent ended never got its result.
+  const steps = running ? detail.steps : detail.steps.map((step) => (step.state === "running" ? { ...step, state: "done" as const } : step));
+  // Chosen once: a report that comes while you read the steps marks its tab and leaves you there.
+  const [part, setPart] = useState<Part>(report ? "report" : "steps");
+  const [reportSeen, setReportSeen] = useState(report !== null);
+  const [target, setTarget] = useState<{ id: string } | null>(null);
+  // Its thread can go quiet before the end is read, so it may pass through "started" on the way to done.
+  const seenRunning = useRef(false);
+  const [justDone, setJustDone] = useState(false);
+  useEffect(() => {
+    if (running) seenRunning.current = true;
+    else if (seenRunning.current && agent.state === "done") setJustDone(true);
+  }, [agent.state, running]);
+  const parts = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  // Deep in one part, the next one still opens at its start.
+  const toStart = () => {
+    const [list, bar] = [panel.current!, parts.current!];
+    if (list.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom) return;
+    // The bar sticks 24px down, below its scroller's padding.
+    list.style.scrollMarginTop = `${bar.offsetHeight + 24}px`;
+    list.scrollIntoView({ block: "start" });
+  };
+  const show = (next: Part) => {
+    toStart();
+    setPart(next);
+    setTarget(null);
+    if (next === "report") setReportSeen(report !== null);
+  };
+  const model = useRpcQuery({ contract: rpcContract, method: "modelInfo", input: { threadId, providerId: CLAUDE_CODE, subagentId: agent.id } });
+  // It is in the transcript only once the subagent has answered.
+  useRefresh(live && model.data?.model === null, model.refetch);
+  const look = SUBAGENT_LOOKS[agent.state];
+  const colour = textColourOf(look.className);
+  const latest = steps[steps.length - 1];
+  const ended = agent.durationMs === null ? null : agent.startedAt + agent.durationMs;
   return (
-    <div className="flex flex-col gap-4 text-sm">
-      <header className="flex flex-col gap-1">
-        <div className="flex items-start gap-2">
-          <span title={look.label} className="mt-1 flex shrink-0">
-            <Icon name={look.icon} className={cn("size-4", look.className)} aria-label={look.label} />
+    <div className="@container flex flex-col gap-5 text-sm [--ground:var(--background)]">
+      {/* Above the switch below it, whose cover would hide its lower edge. */}
+      <header className="group/row relative z-30 overflow-hidden rounded-2xl border border-border bg-card shadow-sm [--ground:var(--card)]">
+        <Aura className={colour} />
+        <div className="relative flex items-center gap-4 p-4 [--orb:56px] @lg:gap-6 @lg:p-6 @lg:[--orb:76px]">
+          <span className="flex shrink-0 animate-[tl-pop_520ms_cubic-bezier(0.22,1,0.36,1)_backwards] motion-reduce:animate-none">
+            {/* This big, a finished one gets its ring too: it closes as the page opens. */}
+            <Orb look={agent.state === "done" ? { ...look, ring: "full" } : look} burst={justDone}>
+              {PERSON}
+            </Orb>
           </span>
-          <h2 className="text-[15px] leading-6 font-medium text-foreground">{agent.label}</h2>
+          <div {...rise(0)} className={cn("min-w-0 flex-1", rise(0).className)}>
+            <h2 className="text-base leading-6 font-semibold tracking-tight text-balance @lg:text-xl @lg:leading-7">{agent.label}</h2>
+            <p className={cn("mt-1 text-xs leading-4 font-medium", colour)}>
+              {look.label}
+              {ended === null ? null : `, ${ago(ended)}`}
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate.toThread(threadId)}
+              className="group/thread mt-2 -ml-2 flex max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-xs leading-4 text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground"
+            >
+              <span className="truncate">in {threadTitle}</span>
+              <Icon name="ArrowRight" className={cn("size-3 shrink-0 transition-transform duration-300 group-hover/thread:translate-x-1 motion-reduce:transition-none", SPRING)} aria-hidden />
+            </button>
+          </div>
         </div>
-        <p className="flex flex-wrap items-center gap-x-1 pl-6 text-xs text-muted-foreground">
-          {thread ? (
-            <AgentCard
-              providerId={thread.providerId}
-              threadId={threadId}
-              subagentId={subagentId}
-              trigger={
-                <span tabIndex={0} role="img" aria-label="Runs on Claude Code" className="flex size-4 shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <ProviderLogo providerId={thread.providerId} />
-                </span>
-              }
-            />
-          ) : null}
-          <span>{look.label}</span>
-          <span aria-hidden>·</span>
-          <span>
-            {agent.steps} {agent.steps === 1 ? "step" : "steps"}
-          </span>
-          <span aria-hidden>·</span>
-          <span>{formatDuration(agent.durationMs ?? Date.now() - agent.startedAt)}</span>
-          <span aria-hidden>·</span>
-          <button
-            type="button"
-            onClick={() => navigate.toThread(threadId)}
-            className="max-w-full cursor-pointer truncate underline-offset-2 hover:text-foreground hover:underline"
-          >
-            in {thread?.displayTitle ?? "its thread"}
-          </button>
-        </p>
+        {running ? <NowLine step={latest ? `${latest.verb} ${latest.text.split("\n", 1)[0]}`.trim() : "Getting started"} className="@lg:mx-6 @lg:mb-5" /> : null}
+        <div style={rise(1).style} className={cn("relative flex flex-wrap items-start gap-x-8 gap-y-3 border-t border-border px-4 py-3.5 @lg:px-6", rise(1).className)}>
+          {agent.state === "started" ? null : (
+            <Stat label={running ? "Running for" : "Took"}>
+              <Duration agent={agent} />
+            </Stat>
+          )}
+          <Stat label="Steps">
+            <span key={agent.steps} className="inline-block animate-in fade-in slide-in-from-bottom-2 duration-250 motion-reduce:[--tw-enter-translate-y:0]">
+              {agent.steps}
+            </span>
+          </Stat>
+          <div className="min-w-0">
+            <ModelFacts providerId={CLAUDE_CODE} info={model.data} />
+          </div>
+        </div>
+        <div style={rise(2).style} className={cn("relative border-t border-border px-4 py-4 empty:hidden @lg:px-6", rise(2).className)}>
+          <Activity
+            steps={steps}
+            onPick={(step) => {
+              setPart("steps");
+              setTarget({ id: step.id });
+            }}
+          />
+        </div>
       </header>
-      <section className="flex flex-col gap-1.5">
-        <h3 className="text-xs font-medium text-muted-foreground">Prompt</h3>
-        {prompt ? (
-          <div className="max-h-56 overflow-auto rounded-lg bg-state-hover px-2.5 py-2 text-xs leading-5 whitespace-pre-wrap">{prompt}</div>
+      {/* It sticks below its scroller's padding, so its ground reaches up over that gap. */}
+      <div ref={parts} className="sticky top-0 z-20 -my-2 bg-(--ground) py-2 before:absolute before:inset-x-0 before:bottom-full before:h-6 before:bg-(--ground)">
+        <div
+          role="tablist"
+          aria-label="Subagent"
+          onKeyDown={(event) => {
+            const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+            if (by === 0) return;
+            const next = PARTS[(PARTS.findIndex((p) => p.id === part) + by + PARTS.length) % PARTS.length]!;
+            show(next.id);
+            document.getElementById(`${id}-${next.id}`)?.focus();
+          }}
+          className="relative grid grid-cols-3 rounded-xl border border-border p-0.5 text-xs"
+        >
+          <span
+            aria-hidden
+            style={{ transform: `translateX(${PARTS.findIndex((p) => p.id === part) * 100}%)` }}
+            className="absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-[10px] bg-state-active transition-transform duration-350 ease-[cubic-bezier(0.34,1.4,0.64,1)] motion-reduce:transition-none"
+          />
+          {PARTS.map(({ id: one, label }) => (
+            <button
+              key={one}
+              id={`${id}-${one}`}
+              type="button"
+              role="tab"
+              aria-selected={part === one}
+              aria-controls={`${id}-panel`}
+              tabIndex={part === one ? 0 : -1}
+              onClick={() => show(one)}
+              className={cn(
+                "relative flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1 py-2 font-medium text-muted-foreground transition-[color,scale] duration-150 ease-out hover:text-foreground active:scale-95",
+                part === one && "text-foreground",
+              )}
+            >
+              {label}
+              {one === "report" && report !== null && !reportSeen ? (
+                <span className="size-2 rounded-full bg-success-foreground animate-[tl-pop_420ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none" role="img" aria-label="new" />
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div
+        key={part}
+        ref={panel}
+        id={`${id}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${id}-${part}`}
+        className="animate-[tl-rise_320ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none"
+      >
+        {part === "steps" ? (
+          steps.length > 0 ? (
+            <StepList steps={steps} target={target} />
+          ) : (
+            <Nothing title={running ? "No steps yet" : "No steps"} text={running ? "The first one shows here in a moment." : "bb has none stored for this subagent."} />
+          )
+        ) : part === "report" ? (
+          report ? (
+            <Markdown content={report} className="rounded-2xl border border-border bg-card px-4 py-4 text-[13px] @lg:px-6 @lg:py-5" />
+          ) : (
+            <Nothing title="No report" text={running ? "It writes one when it finishes." : "It ended without one."} />
+          )
+        ) : prompt ? (
+          <div className="rounded-2xl bg-state-hover px-4 py-4 text-[13px] leading-6 break-words whitespace-pre-wrap @lg:px-6 @lg:py-5">{prompt}</div>
         ) : (
-          <p className="text-xs text-muted-foreground">Not available: Claude Code's transcript of it is not on this machine.</p>
+          <Nothing title="Prompt not available" text="Claude Code's transcript of it is not on this machine." />
         )}
-      </section>
-      {report ? (
-        <section className="flex flex-col gap-1.5">
-          <h3 className="text-xs font-medium text-muted-foreground">Report</h3>
-          <Markdown content={report} className="text-[13px]" />
-        </section>
-      ) : null}
-      <section className="flex flex-col gap-1.5">
-        <h3 className="text-xs font-medium text-muted-foreground">Steps</h3>
-        {steps.length === 0 ? <p className="text-xs text-muted-foreground">None yet.</p> : null}
-        <ol className="flex flex-col gap-1">
-          {steps.map((step) => {
-            // A step still open when its subagent ended never got its result.
-            const stepState = step.state === "running" && state !== "running" ? "done" : step.state;
-            return step.kind === "message" ? (
-              <li key={step.id} className="border-l-2 border-border py-0.5 pl-2.5">
-                <Markdown content={step.text} className="text-[13px]" />
-              </li>
-            ) : (
-              <li key={step.id} title={step.full ?? step.text} className="flex min-w-0 items-center gap-2 text-xs leading-5 text-foreground/80">
-                <Icon name={step.icon} fallback="Wrench" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="truncate">{step.text}</span>
-                {stepState !== "done" ? (
-                  <Icon
-                    name={STEP_STATES[stepState].icon}
-                    className={cn("size-3.5 shrink-0", STEP_STATES[stepState].className)}
-                    aria-label={STEP_STATES[stepState].label}
-                  />
-                ) : null}
-              </li>
-            );
-          })}
-        </ol>
-      </section>
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="shrink-0">
+      <p className="text-xs leading-4 text-muted-foreground">{label}</p>
+      <p className="mt-0.5 text-base leading-6 font-semibold tracking-tight tabular-nums">{children}</p>
     </div>
   );
 }

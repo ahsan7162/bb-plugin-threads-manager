@@ -116,11 +116,16 @@ export const rpcContract = defineRpcContract({
       steps: z.array(
         z.object({
           id: z.string(),
-          kind: z.enum(["step", "message"]),
+          kind: z.enum(["message", "command", "read", "edit", "image", "tool"]),
           icon: z.string(),
+          verb: z.string(),
           text: z.string(),
           full: z.string().nullable(),
           state: z.enum(["running", "done", "failed"]),
+          startedAt: z.number(),
+          ms: z.number().nullable(),
+          lines: z.object({ added: z.number(), removed: z.number() }).nullable(),
+          seq: z.number(),
         }),
       ),
       report: z.string().nullable(),
