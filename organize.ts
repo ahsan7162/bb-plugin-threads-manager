@@ -997,48 +997,6 @@ export function prSteps(pr: PullRequest): PrStep[] | null {
   ];
 }
 
-/** What a row says about its pull requests beyond their state; only open and draft PRs count. */
-export interface PrSignals {
-  /** The worst check state among them. */
-  checks: "failing" | "pending" | "passing" | null;
-  failed: number;
-  comments: number;
-  unresolved: number;
-  conflicts: boolean;
-  review: "changes_requested" | "approved" | null;
-  /**
-   * The one thing the row's PR icon adds: "blocked" for failing checks, conflicts or
-   * requested changes; "pending" for open review threads or running checks.
-   */
-  attention: "blocked" | "pending" | null;
-}
-export function prSignals(prs: readonly PullRequest[]): PrSignals {
-  const live = prs.filter((pr) => pr.state === "open" || pr.state === "draft");
-  const any = (state: string) => live.some((pr) => pr.checks.state === state);
-  const total = (of: (pr: PullRequest) => number) => live.reduce((n, pr) => n + of(pr), 0);
-  const signals = {
-    checks: any("failing") ? "failing" : any("pending") ? "pending" : any("passing") ? "passing" : null,
-    failed: total((pr) => pr.checks.failedCount ?? 0),
-    comments: total((pr) => pr.comments?.total ?? 0),
-    unresolved: total((pr) => pr.comments?.unresolved ?? 0),
-    conflicts: live.some((pr) => pr.mergeability?.state === "conflicts"),
-    review: live.some((pr) => pr.review?.state === "changes_requested")
-      ? "changes_requested"
-      : live.length > 0 && live.every((pr) => pr.review?.state === "approved")
-        ? "approved"
-        : null,
-  } as const;
-  return {
-    ...signals,
-    attention:
-      signals.checks === "failing" || signals.conflicts || signals.review === "changes_requested"
-        ? "blocked"
-        : signals.unresolved > 0 || signals.checks === "pending"
-          ? "pending"
-          : null,
-  };
-}
-
 /** The key for one PR's own lookup; `tick` changes on a timer so its state refreshes. */
 export const prDetailKey = (url: string, tick: number) => `${url}~${tick}`;
 

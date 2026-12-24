@@ -26,7 +26,6 @@ import {
   parsePrUrl,
   promptOfLine,
   queryTokens,
-  prSignals,
   prSteps,
   prVerdict,
   rowBadge,
@@ -406,15 +405,6 @@ test("toPullRequest maps GitHub's states onto the badge", () => {
   assert.deepEqual(busy.checks, { state: "failing", passedCount: 12, failedCount: 3, pendingCount: 1 });
   assert.equal(toPullRequest(url, raw({ headRefName: "feature/x" })).headRefName, "feature/x");
   assert.deepEqual([busy.review, busy.comments], [{ state: "changes_requested" }, { total: 5, unresolved: 2 }]);
-  assert.deepEqual(prSignals([busy, toPullRequest(url, raw({ state: "MERGED" }, "FAILURE"))]), {
-    checks: "failing", failed: 3, comments: 5, unresolved: 2, conflicts: false, review: "changes_requested", attention: "blocked",
-  });
-  // Open review threads alone are pending, not blocked.
-  const threads = { totalCount: 1, nodes: [{ isResolved: false }] };
-  assert.equal(prSignals([toPullRequest(url, raw({ reviewThreads: threads }))]).attention, "pending");
-  assert.deepEqual(prSignals([toPullRequest(url, raw({ reviewDecision: "APPROVED" }))]), {
-    checks: "passing", failed: 0, comments: 0, unresolved: 0, conflicts: false, review: "approved", attention: null,
-  });
   assert.deepEqual(toPullRequest(url, null), {
     number: 7,
     title: url,

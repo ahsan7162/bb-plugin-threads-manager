@@ -3,10 +3,8 @@
 // is snoozed. The peek card, dragging, snoozing and the list's motion have files of their own.
 import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import * as HoverCard from "@radix-ui/react-hover-card";
 import {
   ThreadTitle,
-  UrlLink,
   definePluginApp,
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
   experimental_ThreadActionsMenu as ThreadActionsMenu,
@@ -41,14 +39,11 @@ import {
   isWorkflowWorker,
   matchesQuery,
   nextAttention,
-  parsePrUrl,
   prDetailKey,
-  prSignals,
   prsKey,
   queryTokens,
   repoKey,
   rowBadge,
-  scanKeyOfPrsKey,
   shownSubagentState,
   splitSnoozed,
   subagentsCanRun,
@@ -62,7 +57,6 @@ import {
   type GroupBy,
   type Snooze,
   type Subagent,
-  type SubagentState,
   type TreeNode,
   type WorkflowGroup,
 } from "./organize";
@@ -78,12 +72,14 @@ import {
   useIsClaudeThread,
 } from "./subagent-tab";
 import { Peek } from "./peek";
+import { MY_PRS_PLUGIN, PrCard, PrSummary } from "./pull-requests";
 import { ProviderBadge } from "./provider-badge";
 import { StepPoller, useStep } from "./live-step";
 import { SnoozeMenu, backLabel, snoozeAction, useSnoozeActions, useSnoozes } from "./snooze";
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
+import "./fx.css";
 
 /** Per-client view state; values read back are untrusted. */
 function useLocalState<T>(key: string, initial: T, valid: (value: unknown) => value is T) {
@@ -112,19 +108,8 @@ const isBoolean = (value: unknown): value is boolean => typeof value === "boolea
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
-const PR_STATES: Record<PullRequest["state"], { icon: string; className: string; label: string }> = {
-  open: { icon: "GitPullRequestArrow", className: "text-success-foreground", label: "Open" },
-  draft: { icon: "GitPullRequestDraft", className: "text-muted-foreground", label: "Draft" },
-  merged: { icon: "GitMerge", className: "text-pr-merged", label: "Merged" },
-  closed: { icon: "GitPullRequestClosed", className: "text-destructive-text", label: "Closed" },
-  unknown: { icon: "GitPullRequest", className: "text-muted-foreground", label: "Pull request" },
-};
-/** PRs the hover card shows at once; more get arrows that cycle through them. */
-const PR_PAGE = 3;
 /** PR states refresh on this timer even when the thread itself is quiet. */
 const PR_REFRESH_MS = 120_000;
-/** The PR Dashboard plugin ("My PRs"). While it runs, PRs open in its page instead of the browser. */
-const MY_PRS_PLUGIN = "bb-github-pr-dashboard";
 
 /** Whether My PRs is installed, enabled and running; checked again whenever `tick` changes. */
 function useMyPrsAvailable(tick: number): boolean {
@@ -146,17 +131,6 @@ function useMyPrsAvailable(tick: number): boolean {
   }, [sdk, tick]);
   return available;
 }
-const REVIEWS: Record<string, { icon: string; className: string; label: string }> = {
-  approved: { icon: "CircleCheck", className: "text-success-foreground", label: "Approved" },
-  changes_requested: { icon: "AlertTriangle", className: "text-destructive-text", label: "Changes requested" },
-  review_required: { icon: "Clock", className: "text-muted-foreground", label: "Review required" },
-  review_requested: { icon: "Clock", className: "text-muted-foreground", label: "Review requested" },
-};
-const CHECKS: Record<string, { icon: string; className: string; label: string }> = {
-  passing: { icon: "Check", className: "text-success-foreground", label: "checks passing" },
-  failing: { icon: "X", className: "text-destructive-text", label: "checks failing" },
-  pending: { icon: "Clock", className: "text-amber-500", label: "checks running" },
-};
 /**
  * A row arriving in a group (it opened, or the thread moved in) fades and rises 4px over
  * 200ms on bb's ease-out, staggered by --stagger. Reduced motion keeps a 150ms fade only.
@@ -891,10 +865,8 @@ function OrganizerList({
           tile={<StatusIcon thread={peekedThread} />}
           pullRequests={
             context.prsOf(peekedThread).length > 0 ? (
-              <div className="flex flex-col gap-0.5 border-t border-border p-1">
-                {context.prsOf(peekedThread).slice(0, PR_PAGE).map((pr) => (
-                  <PrCardItem key={pr.url} pr={pr} myPrs={myPrs} onNavigate={onNavigate} />
-                ))}
+              <div className="border-t border-border">
+                <PrCard prs={context.prsOf(peekedThread)} myPrs={myPrs} onNavigate={onNavigate} />
               </div>
             ) : null
           }
@@ -1330,7 +1302,9 @@ function Row({
   const selected = context.selected.includes(thread.id);
   const active = thread.id === context.activeThreadId;
   const justFinished = badge?.tone === "success" && context.now - since < FINISH_MS;
-  // The buttons mount on first hover or focus: on every row at once they made a long list slow.
+  // Nothing opens beside the list while rows are picked or dragged, or the peek card is there.
+  const cardsOff = context.selected.length > 0 || context.dragging !== null || context.peeked !== null;
+  // The buttons and the orb's back mount on first hover or focus: on every row at once they made a long list slow.
   const [armed, setArmed] = useState(false);
   const arm = () => setArmed(true);
   const onClick = (event: MouseEvent) => {
@@ -1485,8 +1459,8 @@ function Row({
           </div>
           {/* Its pull request, on a line of its own: the state icon, then the branch it was opened from. */}
           {prs.length > 0 ? (
-            <div className="mt-1 flex min-w-0 group-data-compact/list:hidden">
-              <PrSummary prs={prs} myPrs={context.myPrs} onNavigate={context.onNavigate} />
+            <div className="mt-2 flex min-w-0 group-data-compact/list:hidden">
+              <PrSummary prs={prs} myPrs={context.myPrs} onNavigate={context.onNavigate} disabled={cardsOff} />
             </div>
           ) : null}
         </div>
@@ -1780,208 +1754,6 @@ function StatusTile({ look }: { look: StatusLook }) {
       <span className="absolute inset-0 rounded-md bg-current opacity-10" aria-hidden />
       <Icon name={look.icon} className={cn("relative size-3.5 motion-reduce:animate-none", look.className)} aria-label={look.label} />
     </span>
-  );
-}
-
-function checksSummary(checks: PullRequest["checks"]): string {
-  const parts = [
-    checks.passedCount ? `${checks.passedCount} passed` : "",
-    checks.failedCount ? `${checks.failedCount} failing` : "",
-    checks.pendingCount ? `${checks.pendingCount} running` : "",
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : (CHECKS[checks.state]?.label ?? "");
-}
-
-/** "owner/repo #123" from the PR link. */
-function prPlace(pr: PullRequest): string {
-  const parsed = parsePrUrl(pr.url);
-  return parsed ? `${parsed.owner}/${parsed.repo} #${pr.number}` : `#${pr.number}`;
-}
-
-/**
- * Opens a PR in My PRs when that plugin runs (an in-app link bb routes in place), else on
- * GitHub in the browser.
- */
-function PrLink({
-  pr,
-  myPrs,
-  onNavigate,
-  ...props
-}: { pr: PullRequest; myPrs: boolean; onNavigate: () => void } & Omit<ComponentPropsWithRef<"a">, "href">) {
-  const parsed = parsePrUrl(pr.url);
-  if (myPrs && parsed) {
-    const path = [parsed.owner, parsed.repo, String(parsed.number)].map(encodeURIComponent).join("/");
-    return <a href={`/plugins/${MY_PRS_PLUGIN}/prs/${path}`} onClick={onNavigate} {...props} />;
-  }
-  return <UrlLink href={pr.url} {...props} />;
-}
-
-/**
- * On the row: the newest PR's state icon in its colour, and the count when there are
- * several. Hovering or focusing it opens a card listing each PR; with one PR the icon
- * itself also opens it.
- */
-function PrSummary({ prs, myPrs, onNavigate }: { prs: PullRequest[]; myPrs: boolean; onNavigate: () => void }) {
-  const [page, setPage] = useState(0);
-  const pages = Math.ceil(prs.length / PR_PAGE);
-  // Modulo keeps the page in range when the list shrinks between reads.
-  const first = (page % pages) * PR_PAGE;
-  const newest = prs[0]!;
-  const state = PR_STATES[newest.state] ?? PR_STATES.unknown;
-  const signals = prSignals(prs);
-  const checks = signals.checks ? CHECKS[signals.checks]! : null;
-  const notes = [
-    checks ? `${checks.label}${signals.failed ? ` (${signals.failed})` : ""}` : "",
-    signals.conflicts ? "merge conflicts" : "",
-    signals.review === "changes_requested" ? "changes requested" : signals.review === "approved" ? "approved" : "",
-    signals.unresolved
-      ? `${signals.unresolved} unresolved review ${signals.unresolved === 1 ? "thread" : "threads"}`
-      : signals.comments
-        ? `${signals.comments} ${signals.comments === 1 ? "comment" : "comments"}`
-        : "",
-  ].filter(Boolean);
-  const label = [
-    prs.length === 1 ? `${state.label} pull request ${prPlace(newest)}` : `${prs.length} pull requests`,
-    ...notes,
-  ].join(", ");
-  // One icon says it all: its shape and colour are the PR's state, and a dot on its corner
-  // means it wants a look (red: blocked, amber: pending). The card spells out why.
-  const triggerClass =
-    "relative z-10 -ml-0.5 flex min-w-0 items-center gap-1.5 rounded px-0.5 text-xs leading-4 transition-colors duration-150 ease-out hover:bg-state-hover";
-  const content = (
-    <>
-      <span className={cn("relative flex shrink-0", state.className)}>
-        <Icon name={state.icon} className="size-3.5" aria-hidden />
-        {signals.attention ? (
-          <span
-            className={cn(
-              "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
-              signals.attention === "blocked" ? "bg-destructive-text" : "bg-warning-text",
-            )}
-          />
-        ) : null}
-      </span>
-      {prs.length > 1 ? <span className={cn("shrink-0 font-medium", state.className)}>{prs.length}</span> : null}
-      {/* A PR GitHub could not be asked about has no branch name; its number stands in. */}
-      <span className="truncate font-mono text-[11px] text-muted-foreground" title={newest.headRefName}>
-        {newest.headRefName ?? `#${newest.number}`}
-      </span>
-    </>
-  );
-  return (
-    <HoverCard.Root openDelay={150} closeDelay={100}>
-      <HoverCard.Trigger asChild>
-        {prs.length === 1 ? (
-          <PrLink pr={newest} myPrs={myPrs} onNavigate={onNavigate} aria-label={label} className={triggerClass}>
-            {content}
-          </PrLink>
-        ) : (
-          <button type="button" aria-label={label} className={triggerClass}>
-            {content}
-          </button>
-        )}
-      </HoverCard.Trigger>
-      <HoverCard.Portal>
-        <HoverCard.Content
-          {...usePortalScopeProps()}
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          // Enters 150ms on ease-out; leaves faster and fainter. Reduced motion keeps the fades.
-          className="z-50 flex w-80 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg animate-in fade-in zoom-in-95 duration-150 ease-out data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:zoom-out-95 data-[state=closed]:duration-100 data-[state=closed]:ease-in motion-reduce:[--tw-enter-scale:1] motion-reduce:[--tw-exit-scale:1]"
-        >
-          {prs.slice(first, first + PR_PAGE).map((pr) => (
-            <PrCardItem key={pr.url} pr={pr} myPrs={myPrs} onNavigate={onNavigate} />
-          ))}
-          {pages > 1 ? (
-            <div className="flex items-center justify-between border-t border-border px-1 pt-1 text-[11px] text-muted-foreground tabular-nums">
-              <button
-                type="button"
-                aria-label="Previous pull requests"
-                onClick={() => setPage((n) => (n - 1 + pages) % pages)}
-                className="rounded-md p-1 transition-colors duration-150 ease-out hover:bg-state-hover hover:text-foreground"
-              >
-                <Icon name="ChevronLeft" className="size-3.5" aria-hidden />
-              </button>
-              <span aria-live="polite">
-                {first + 1}–{Math.min(first + PR_PAGE, prs.length)} of {prs.length}
-              </span>
-              <button
-                type="button"
-                aria-label="Next pull requests"
-                onClick={() => setPage((n) => (n + 1) % pages)}
-                className="rounded-md p-1 transition-colors duration-150 ease-out hover:bg-state-hover hover:text-foreground"
-              >
-                <Icon name="ChevronRight" className="size-3.5" aria-hidden />
-              </button>
-            </div>
-          ) : null}
-        </HoverCard.Content>
-      </HoverCard.Portal>
-    </HoverCard.Root>
-  );
-}
-
-/** One PR in the card: title, state · repo #number · lines changed, then a labelled line per fact. */
-function PrCardItem({ pr, myPrs, onNavigate }: { pr: PullRequest; myPrs: boolean; onNavigate: () => void }) {
-  const state = PR_STATES[pr.state] ?? PR_STATES.unknown;
-  const live = pr.state === "open" || pr.state === "draft";
-  const checks = live ? CHECKS[pr.checks.state] : undefined;
-  const review = live ? REVIEWS[pr.review?.state ?? ""] : undefined;
-  const comments = pr.comments && pr.comments.total > 0 ? pr.comments : null;
-  const facts: { label: string; icon: string; className: string; text: string }[] = [
-    ...(checks ? [{ ...checks, label: "Checks", text: checksSummary(pr.checks) }] : []),
-    ...(live && pr.mergeability?.state === "conflicts"
-      ? [{ label: "Merge", icon: "DiffConflict", className: "text-destructive-text", text: "Has conflicts" }]
-      : []),
-    ...(review ? [{ ...review, text: review.label, label: "Review" }] : []),
-    ...(comments
-      ? [
-          {
-            label: "Comments",
-            icon: "MessageSquare",
-            className: comments.unresolved > 0 ? "text-warning-text" : "text-muted-foreground",
-            text: comments.unresolved > 0 ? `${comments.unresolved} unresolved of ${comments.total}` : `${comments.total}, none unresolved`,
-          },
-        ]
-      : []),
-  ];
-  return (
-    <PrLink
-      pr={pr}
-      myPrs={myPrs}
-      onNavigate={onNavigate}
-      className="flex flex-col gap-1.5 rounded-lg px-3 py-2.5 transition-colors duration-150 ease-out hover:bg-state-hover"
-    >
-      <span className="truncate text-[13px] leading-5 font-medium text-foreground">{pr.title}</span>
-      <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] leading-4">
-        <span className={cn("flex shrink-0 items-center gap-1 font-medium", state.className)}>
-          <Icon name={state.icon} className="size-3.5" aria-hidden />
-          {state.label}
-        </span>
-        <span className="truncate text-muted-foreground">{prPlace(pr)}</span>
-        {pr.additions !== undefined && pr.deletions !== undefined ? (
-          <span className="ml-auto flex shrink-0 gap-1.5 tabular-nums">
-            <span className="text-success-foreground">+{pr.additions}</span>
-            <span className="text-destructive-text">−{pr.deletions}</span>
-          </span>
-        ) : null}
-      </span>
-      {facts.length > 0 ? (
-        <span className="mt-0.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-border pt-2 text-xs leading-4">
-          {facts.map((fact) => (
-            <span key={fact.label} className="contents">
-              <span className="text-muted-foreground">{fact.label}</span>
-              <span className={cn("flex min-w-0 items-center gap-1.5", fact.className)}>
-                <Icon name={fact.icon} className="size-3.5 shrink-0" aria-hidden />
-                <span className="truncate">{fact.text}</span>
-              </span>
-            </span>
-          ))}
-        </span>
-      ) : null}
-    </PrLink>
   );
 }
 
