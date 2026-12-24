@@ -29,6 +29,8 @@ import {
   ALL_STEPS,
   isFiltering,
   matchesStep,
+  layOutCommand,
+  outputTail,
   parsePrUrl,
   promptOfLine,
   queryTokens,
@@ -583,6 +585,22 @@ test("a stored edit becomes a patch: it gets the @@ line it lacks, and keeps one
   assert.equal(asPatch("--- sql comment\n+-- better\n").patch, "@@ -1,1 +1,1 @@\n--- sql comment\n+-- better\n");
   const placed = "--- a/x\n+++ b/x\n@@ -4 +4 @@\n-a\n+b\n";
   assert.deepEqual(asPatch(placed), { patch: placed, placed: true });
+});
+
+test("a command's output loses its colours, and a long one keeps its end", () => {
+  assert.deepEqual(outputTail("\x1b[31mred\x1b[0m\n\n"), { text: "red", cut: false });
+  const long = outputTail(`${"line\n".repeat(10_000)}Error: it broke`);
+  assert.deepEqual([long.cut, long.text.length <= 20_000, long.text.startsWith("line\n"), long.text.endsWith("Error: it broke")], [true, true, true, true]);
+  // One endless line is cut in its middle.
+  assert.equal(outputTail("x".repeat(30_000)).text.length, 20_000);
+});
+
+test("a command is laid out with one part per line, and only its space changes", () => {
+  assert.equal(layOutCommand("cd a && npm test 2>&1 | tail -5; echo done"), "cd a &&\nnpm test 2>&1 | tail -5;\necho done");
+  assert.equal(layOutCommand(`grep -rn "a && b; c | d" ${"src/long/path ".repeat(6)}| grep -v 'x;y' | head`), `grep -rn "a && b; c | d" ${"src/long/path ".repeat(6)}|\n  grep -v 'x;y' |\n  head`);
+  assert.equal(layOutCommand("for f in *.ts; do wc -l $f; done"), "for f in *.ts; do wc -l $f;\ndone");
+  for (const same of ["python3 - <<'EOF'\na = 1; b = 'it' && 2\nEOF\n", "echo $(ls; pwd) # it's; fine", "case x in a) b;; esac", "cat <<< 'a;b'", "echo a\\; b", "ls 'cut off; here…"]) assert.equal(layOutCommand(same), same);
+  assert.equal(layOutCommand("cat <<EOF > a && cat a\nx; y\nEOF\nls; pwd"), "cat <<EOF > a && cat a\nx; y\nEOF\nls;\npwd");
 });
 
 test("a step's or a watched run's time goes down to the second", () => {

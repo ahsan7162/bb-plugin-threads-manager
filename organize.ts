@@ -581,9 +581,20 @@ export function asPatch(diff: string): { patch: string; placed: boolean } {
   return { patch: `${[...head, `@@ -${Math.min(1, before)},${before} +${Math.min(1, after)},${after} @@`, ...body].join("\n")}\n`, placed: head[0] === "--- /dev/null" };
 }
 
+const OUTPUT_CAP = 20_000;
+/** What a command printed, as plain text. Of a long one the end, where its errors are. */
+export function outputTail(output: string): { text: string; cut: boolean } {
+  // Colours and cursor moves, for a terminal.
+  const text = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trimEnd();
+  if (text.length <= OUTPUT_CAP) return { text, cut: false };
+  const from = text.length - OUTPUT_CAP;
+  const line = text.indexOf("\n", from);
+  return { text: text.slice(line === -1 ? from : line + 1), cut: true };
+}
+
 export const EMPTY_TRACE: SubagentTrace = { steps: [], report: null, sessionId: null, agentId: null };
 /** The most of a command, path or title a trace keeps. */
-const FULL_CAP = 2000;
+export const FULL_CAP = 2000;
 const LINE_CAP = 300;
 /** The whole of a step as a trace keeps it. */
 const wholeOf = (what: string) => (what.trim().length > FULL_CAP ? `${what.trim().slice(0, FULL_CAP)}…` : what.trim());
@@ -714,6 +725,72 @@ export function modelOfLine(line: string): string | null {
   } catch {
     return null;
   }
+}
+
+const PIPE_FROM = 80;
+/**
+ * A shell command with one part per line, to be read: a new line after each "&&", "||" and ";", and
+ * after the pipes of a long part. Only space is changed, and nothing in quotes, brackets or heredocs.
+ */
+export function layOutCommand(command: string): string {
+  const parts: { text: string; op: string }[] = [];
+  let text = "";
+  let quote = "";
+  let depth = 0;
+  /** The ends of the heredocs whose text starts on the next line. */
+  const ends: string[] = [];
+  for (let i = 0; i < command.length; ) {
+    const rest = command.slice(i, i + 200);
+    let take = 1;
+    const heredoc = quote === "'" || quote === "`" ? null : /^<<-?\s*(["']?)([A-Za-z_]\w*)\1/.exec(rest);
+    // A heredoc's text starts on the next line, so its own line stays one.
+    const op = quote === "" && depth === 0 && ends.length === 0 ? /^(?:;;|&&|\|\||\|&?|;)/.exec(rest)?.[0] : undefined;
+    const char = command[i]!;
+    if (heredoc && command[i - 1] !== "<") {
+      ends.push(heredoc[2]!);
+      take = heredoc[0].length;
+    } else if (char === "\n" && ends.length > 0) {
+      const from = i;
+      for (const end of ends.splice(0)) {
+        const close = new RegExp(`\\n\\s*${end}(?=\\n|$)`, "g");
+        close.lastIndex = i;
+        i = close.exec(command) ? close.lastIndex : command.length;
+      }
+      text += command.slice(from, i);
+      continue;
+    } else if (char === "\\" && quote !== "'") take = 2;
+    else if (quote) quote = char === quote ? "" : quote;
+    else if (char === '"' || char === "'" || char === "`") quote = char;
+    else if (char === "#" && /^$|\s/.test(command[i - 1] ?? "")) take = /^[^\n]*/.exec(command.slice(i))![0].length;
+    else if (char === "(") depth++;
+    else if (char === ")") depth = Math.max(0, depth - 1);
+    else if (op === ";;") take = 2;
+    else if (op && command[i - 1] !== ">") {
+      const space = /^[ \t]*/.exec(command.slice(i + op.length))![0].length;
+      const next = command.slice(i + op.length + space, i + op.length + space + 6);
+      // "for x in y; do" and "if x; then" read as one line, and a line that ends here already has its end.
+      if (next !== "" && !next.startsWith("\n") && !(op === ";" && /^(?:do|then)\b/.test(next))) {
+        parts.push({ text, op });
+        text = "";
+        i += op.length + space;
+        continue;
+      }
+      take = op.length;
+    }
+    text += command.slice(i, i + take);
+    i += take;
+  }
+  parts.push({ text, op: "" });
+  let out = "";
+  for (let from = 0; from < parts.length; ) {
+    let to = from;
+    while (parts[to]!.op.startsWith("|") && parts[to]!.op !== "||") to++;
+    const piped = parts.slice(from, to + 1);
+    const long = piped.reduce((n, part) => n + part.text.length, 0) > PIPE_FROM;
+    out += piped.map((part, i) => part.text + part.op + (i < piped.length - 1 ? (long ? "\n  " : " ") : part.op && "\n")).join("");
+    from = to + 1;
+  }
+  return out;
 }
 
 /** Whether a thread can have a subagent working: its turn runs, or bb counts a background agent. */

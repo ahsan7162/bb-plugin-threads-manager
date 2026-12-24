@@ -1,13 +1,15 @@
-// What a step looked at or changed, under it in the list: an image as a thumbnail, an edit as its
-// diff. Each is asked for on its own, once it is on screen; a folded or filtered-out one never is.
+// What a step looked at, changed or printed, under it in the list: an image as a thumbnail, an edit
+// as its diff, a command with its output. Each is asked for on its own, once it is on screen; a
+// folded, closed or filtered-out one never is.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   experimental_Diff as Diff,
   experimental_ImageLightbox as ImageLightbox,
+  experimental_SourceCode as SourceCode,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
-import type { SubagentStep } from "./organize";
+import { FULL_CAP, layOutCommand, type SubagentStep } from "./organize";
 import { formatHomePathForDisplay, cn } from "@/lib/utils";
 
 /** Long enough not to load what only scrolls past, on the way to a step picked on the strip. */
@@ -53,12 +55,12 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
   const seen = useSeen(box);
   // bb reads every enabled query again when its window gets the focus: what is loaded stops asking.
   const [loaded, setLoaded] = useState(false);
-  const query = useRpcQuery({ contract: rpcContract, method: "stepContent", input: { threadId, subagentId, stepId: step.id }, enabled: seen && !loaded });
+  const query = useRpcQuery({ contract: rpcContract, method: "stepContent", input: { threadId, subagentId, stepId: step.id }, enabled: seen && !loaded && step.state !== "running" });
   const { data } = query;
   useEffect(() => setLoaded(data !== undefined), [data]);
   // Its room is kept from the start, so what is below doesn't jump when it comes.
   const diff = diffHeight((step.lines?.added ?? 0) + (step.lines?.removed ?? 0));
-  const room = step.kind === "image" ? 176 : HEAD_PX + (diff > CLIP_PX ? CLIP_PX + FOOT_PX : diff);
+  const room = step.kind === "image" ? 176 : step.kind === "command" ? 56 : HEAD_PX + (diff > CLIP_PX ? CLIP_PX + FOOT_PX : diff);
   let content: ReactNode;
   if (data === undefined) {
     content = query.error ? (
@@ -76,6 +78,8 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
         className={cn("block animate-pulse rounded-xl bg-state-hover motion-reduce:animate-none", step.kind === "image" && "w-64")}
       />
     );
+  } else if (step.kind === "command") {
+    content = data.output ? <Output {...data.output} failed={step.state === "failed"} /> : null;
   } else if (step.kind === "image") {
     content = data.image?.src ? (
       <Picture src={data.image.src} name={step.text} changed={data.image.note === "changed"} />
@@ -87,8 +91,40 @@ export function StepContent({ threadId, subagentId, step }: { threadId: string; 
   }
   return (
     <div ref={box} className="relative mt-1 mb-3 ml-9 flex min-w-0 flex-col gap-1.5">
-      {content}
+      {step.kind === "command" ? (
+        <>
+          {/* A long script scrolls in place, so what it printed stays near. */}
+          <div tabIndex={0} role="region" aria-label="Command" className="max-h-72 overflow-auto rounded-xl bg-state-hover">
+            <SourceCode content={layOutCommand(step.full ?? step.text)} path="command.sh" overflow="wrap" />
+          </div>
+          {(step.full?.length ?? 0) > FULL_CAP ? <Note>Only the first {FULL_CAP.toLocaleString("en")} characters of a longer command.</Note> : null}
+        </>
+      ) : null}
+      {step.state === "running" ? null : content}
     </div>
+  );
+}
+
+const MONO = "px-3.5 py-2.5 font-mono text-[11.5px] leading-5 break-words whitespace-pre-wrap";
+
+function Output({ text, cut, exitCode, failed }: { text: string; cut: boolean; exitCode: number | null; failed: boolean }) {
+  const box = useRef<HTMLPreElement>(null);
+  // What went wrong is at the end.
+  useEffect(() => {
+    if (failed && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [failed]);
+  return (
+    <>
+      {cut ? <Note>Only the end of a long output.</Note> : null}
+      {text ? (
+        <pre ref={box} tabIndex={0} aria-label="Output" className={cn(MONO, "max-h-72 overflow-auto rounded-xl bg-card text-foreground/80 ring-1 ring-border", failed && "ring-destructive-text/40", ARRIVE)}>
+          {text}
+        </pre>
+      ) : (
+        <Note>It printed nothing.</Note>
+      )}
+      {exitCode !== null && exitCode !== 0 ? <p className="text-[11px] leading-4 text-destructive-text">Ended with exit code {exitCode}</p> : null}
+    </>
   );
 }
 

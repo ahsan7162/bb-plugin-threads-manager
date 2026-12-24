@@ -329,14 +329,14 @@ const FITS = 34;
 function Step({ threadId, subagentId, step, target }: { threadId: string; subagentId: string; step: SubagentStep; target: { id: string } | null }) {
   const command = step.kind === "command";
   const visual = (step.kind === "image" || step.kind === "edit") && step.state !== "running";
-  // An image or a diff shows by itself. Any other step opens on a click.
+  // An image, a diff, or why a command failed: these show by themselves. Any other step opens on a click.
   const [toggled, setToggled] = useState(false);
-  const open = visual !== toggled;
+  const open = (visual || (command && step.state === "failed")) !== toggled;
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (target) row.current?.scrollIntoView({ block: "center", behavior: window.matchMedia(REDUCED_MOTION_QUERY).matches ? "auto" : "smooth" });
   }, [target]);
-  const more = visual || step.full !== null || step.text.length > FITS;
+  const more = visual || command || step.full !== null || step.text.length > FITS;
   const line = (
     <>
       <Node colour={colourOf(step)} icon={step.icon} running={step.state === "running"} />
@@ -377,8 +377,8 @@ function Step({ threadId, subagentId, step, target }: { threadId: string; subage
       ) : (
         <div className={look}>{line}</div>
       )}
-      {visual && open ? <StepContent threadId={threadId} subagentId={subagentId} step={step} /> : null}
-      {!visual && open ? (
+      {(visual || command) && open ? <StepContent threadId={threadId} subagentId={subagentId} step={step} /> : null}
+      {!visual && !command && open ? (
         <pre className="relative mt-1 mb-2 ml-9 rounded-xl bg-state-hover px-3.5 py-2.5 font-mono text-[11.5px] leading-5 break-words whitespace-pre-wrap animate-[tl-rise_260ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none">
           {step.full ?? step.text}
         </pre>

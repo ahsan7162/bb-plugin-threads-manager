@@ -21,6 +21,7 @@ import {
   linkedPrUrls,
   modelOfLine,
   promptOfLine,
+  outputTail,
   parsePrUrl,
   scanKeyOfPrsKey,
   threadIdOfRepoKey,
@@ -84,6 +85,16 @@ const traceEventSchema = z.object({
           icon: z.object({ glyph: z.string().optional() }).optional(),
         })
         .optional(),
+    }),
+  }),
+});
+
+/** What a command printed, read only for the one step that asks: traces are kept, and it can be long. */
+const resultEventSchema = z.object({
+  data: z.object({
+    item: z.object({
+      aggregatedOutput: z.string().nullish(),
+      exitCode: z.number().nullish(),
     }),
   }),
 });
@@ -568,8 +579,8 @@ export default async function plugin(bb: BbPluginApi) {
     stepContent: async ({ threadId, subagentId, stepId }) => {
       const agent = (await subagentsFor(threadId)).find((a) => a.id === subagentId);
       const step = agent && (await traceFor(threadId, agent)).steps.find((s) => s.id === stepId);
-      const nothing = { image: null, changes: [] };
-      if (!step || (step.kind !== "image" && step.kind !== "edit")) return nothing;
+      const nothing = { image: null, changes: [], output: null };
+      if (!step || (step.kind !== "image" && step.kind !== "edit" && step.kind !== "command")) return nothing;
       const [event] = await bb.sdk.threads.events.list({
         threadId,
         types: ["item/started", "item/completed"],
@@ -580,6 +591,13 @@ export default async function plugin(bb: BbPluginApi) {
       const item = traceEventSchema.safeParse(event).data?.data.item;
       if (item?.id !== stepId) return nothing;
       if (step.kind === "image") return { ...nothing, image: item.path ? await imageOf(threadId, item.path, step.startedAt) : null };
+      if (step.kind === "command") {
+        const ran = resultEventSchema.safeParse(event).data?.data.item;
+        return {
+          ...nothing,
+          output: { ...outputTail(ran?.aggregatedOutput ?? ""), exitCode: ran?.exitCode ?? null },
+        };
+      }
       return {
         ...nothing,
         changes: (item.changes ?? []).flatMap(({ path, diff }) => {
