@@ -1,24 +1,33 @@
-// The list's motion: rows and group headers glide to a new place instead of jumping there, and
-// one highlight follows the pointer from row to row. No library: Web Animations and a transition.
+// The list's motion: rows and group headers glide to a new place instead of jumping there, one
+// highlight follows the pointer from row to row, and the orbs swell as it comes near them.
+// No library: Web Animations and transitions.
 import { useLayoutEffect, useRef, type PointerEvent, type RefObject } from "react";
 import { REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
 
-const GLIDE_MS = 240;
-const GLIDE_EASE = "cubic-bezier(0.2, 0, 0, 1)";
-/** Under this a move is a row's own 4px entrance; over the other it would be a blur across the list. */
-const MIN_GLIDE_PX = 6;
+const GLIDE_MS = 340;
+/** A little past its place and back. */
+const GLIDE_EASE = "cubic-bezier(0.3, 1.25, 0.5, 1)";
+/** Under this a move is a row's own 10px entrance; over the other it would be a blur across the list. */
+const MIN_GLIDE_PX = 12;
 const MAX_GLIDE_PX = 900;
+/** How far the pointer is felt, and how much the orb right under it grows. */
+const SWELL_PX = 96;
+const SWELL = 0.18;
+/** From a row's top to the middle of its orb. */
+const ORB_MIDDLE_PX = 26;
 
 /**
  * Call on every render of the list. Elements marked `data-glide="<id>"` are measured after the
  * DOM changed and slide in from where that id was before, also when React rebuilt the row in
- * another group. `glow` is the highlight element; spread the returned handlers on the list.
+ * another group. `[data-orb]` inside them swell near the pointer. `glow` is the highlight element; spread the returned handlers on the list.
  */
 export function useListMotion(list: RefObject<HTMLElement | null>, glow: RefObject<HTMLElement | null>) {
   const tops = useRef(new Map<string, number>());
   const known = useRef(new WeakSet<Element>());
   const gliding = useRef(new Map<HTMLElement, Animation>());
   const hovered = useRef<HTMLElement | null>(null);
+  const swollen = useRef(new Set<HTMLElement>());
+  const frame = useRef(0);
 
   const placeGlow = () => {
     const root = list.current;
@@ -79,7 +88,45 @@ export function useListMotion(list: RefObject<HTMLElement | null>, glow: RefObje
     placeGlow();
   });
 
+  const settle = () => {
+    cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    for (const orb of swollen.current) orb.style.scale = "";
+    swollen.current.clear();
+  };
+
   return {
+    onPointerMove: (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" || frame.current) return;
+      const { clientX, clientY } = event;
+      frame.current = requestAnimationFrame(() => {
+        frame.current = 0;
+        const root = list.current;
+        if (!root) return;
+        const base = root.getBoundingClientRect().top;
+        const row = hovered.current;
+        const mark = glow.current;
+        const y = clientY - base;
+        if (row && mark) {
+          const rect = row.getBoundingClientRect();
+          mark.style.setProperty("--x", `${clientX - rect.left}px`);
+          mark.style.setProperty("--y", `${clientY - rect.top}px`);
+        }
+        if (window.matchMedia(REDUCED_MOTION_QUERY).matches) return;
+        // The tops are those of the last render, so nothing is measured row by row here.
+        const near = new Set<HTMLElement>();
+        for (const [id, top] of tops.current) {
+          const away = Math.abs(y - top - ORB_MIDDLE_PX);
+          if (away > SWELL_PX) continue;
+          const orb = root.querySelector<HTMLElement>(`[data-glide="${CSS.escape(id)}"] [data-orb]`);
+          if (!orb) continue;
+          near.add(orb);
+          orb.style.scale = (1 + SWELL * Math.cos((away / SWELL_PX) * (Math.PI / 2)) ** 2).toFixed(3);
+        }
+        for (const orb of swollen.current) if (!near.has(orb)) orb.style.scale = "";
+        swollen.current = near;
+      });
+    },
     onPointerOver: (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;
       const row = (event.target as Element).closest<HTMLElement>("[data-row], [data-glow]");
@@ -88,6 +135,7 @@ export function useListMotion(list: RefObject<HTMLElement | null>, glow: RefObje
       placeGlow();
     },
     onPointerLeave: () => {
+      settle();
       hovered.current = null;
       placeGlow();
     },
