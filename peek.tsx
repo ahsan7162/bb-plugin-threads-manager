@@ -12,6 +12,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
+import { StepText } from "./hover-card";
 import { useStep } from "./live-step";
 
 const GAP_PX = 8;
@@ -110,8 +111,8 @@ export function Peek({
       style={{ width: WIDTH_PX }}
       className="fixed top-0 left-0 z-50 max-w-[calc(100vw-16px)] transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none"
     >
-      <div className="flex max-h-[min(34rem,calc(100vh-16px))] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl animate-in fade-in slide-in-from-left-2 duration-200 ease-out motion-reduce:[--tw-enter-translate-x:0]">
-        <header className="flex items-start gap-2.5 border-b border-border px-3 py-2.5">
+      <div className="flex max-h-[min(34rem,calc(100vh-16px))] origin-top-left flex-col overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-xl [--ground:var(--popover)] animate-in fade-in zoom-in-90 slide-in-from-left-4 duration-300 ease-[cubic-bezier(0.34,1.4,0.64,1)] motion-reduce:duration-150 motion-reduce:[--tw-enter-scale:1] motion-reduce:[--tw-enter-translate-x:0]">
+        <header className="flex items-center gap-3 border-b border-border px-4 py-3 [--orb:40px]">
           {tile}
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-[13px] leading-5 font-medium">
@@ -140,14 +141,12 @@ export function Peek({
         </header>
         <div key={thread.id} className="min-h-0 flex-1 overflow-y-auto animate-in fade-in duration-200">
           {running && step ? (
-            <p className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs text-sky-500">
-              <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
-              <span key={step} className="truncate animate-in fade-in slide-in-from-bottom-1 duration-200">
-                {step}
-              </span>
+            // The orb above already turns.
+            <p className="mx-4 mt-3 truncate rounded-lg bg-sky-500/10 px-2.5 py-1.5 text-xs leading-4 text-sky-500">
+              <StepText step={step} />
             </p>
           ) : null}
-          <div className="px-3 py-2.5 text-[13px] leading-5">
+          <div className="px-4 py-3 text-[13px] leading-5">
             {shown === null ? (
               <div className="flex animate-pulse flex-col gap-2 py-1 motion-reduce:animate-none" aria-label="Loading the last reply">
                 {["w-11/12", "w-full", "w-3/5"].map((width) => (

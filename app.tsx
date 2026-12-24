@@ -1,6 +1,6 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
 // Pinned, then your custom sections, then the rest by date, project/repo or status, then what
-// is snoozed. The peek card, dragging, snoozing and the list's motion have files of their own.
+// is snoozed. The avatar (orb.tsx), the cards, dragging, snoozing and motion have files of their own.
 import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -9,7 +9,6 @@ import {
   definePluginApp,
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
   experimental_ThreadActionsMenu as ThreadActionsMenu,
-  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   experimental_showErrorToast as showErrorToast,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useSidebarThreadSplit as useSidebarThreadSplit,
@@ -18,7 +17,6 @@ import {
   useBbNavigate,
   useSdk,
   useSidebarThreadDraft,
-  useSidebarThreadRowStatus,
   useSidebarThreadShortcut,
   type PluginSidebarThread,
   type PluginThreadListProps,
@@ -72,10 +70,11 @@ import {
   subagentStore,
   useIsClaudeThread,
 } from "./subagent-tab";
+import { AgentCard, StepText } from "./hover-card";
+import { StepPoller, useStep } from "./live-step";
+import { DONE, FAILED, Orb, RUNNING, STATUS_LOOKS, ThreadOrb, textColourOf } from "./orb";
 import { Peek } from "./peek";
 import { MY_PRS_PLUGIN, PrCard, PrSummary } from "./pull-requests";
-import { ProviderBadge } from "./provider-badge";
-import { StepPoller, useStep } from "./live-step";
 import { SnoozeMenu, backLabel, snoozeAction, useSnoozeActions, useSnoozes } from "./snooze";
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
@@ -133,25 +132,25 @@ function useMyPrsAvailable(tick: number): boolean {
   return available;
 }
 /**
- * A row arriving in a group (it opened, or the thread moved in) fades and rises 4px over
- * 200ms on bb's ease-out, staggered by --stagger. Reduced motion keeps a 150ms fade only.
+ * A row arriving in a group (it opened, or the thread moved in) rises 10px and settles, staggered
+ * by --stagger; its orb pops in with it. Reduced motion keeps a 150ms fade only.
  */
 const ROW_ENTER =
-  "animate-in fade-in slide-in-from-bottom-1 duration-200 ease-out [--tw-animation-fill-mode:both] [--tw-animation-delay:var(--stagger)] motion-reduce:duration-150 motion-reduce:[--tw-enter-translate-y:0] motion-reduce:[--tw-animation-delay:0s]";
-/** Stagger 25ms per row, capped at 6 rows (150ms) so a long group never waits on its tail. */
-const staggerOf = (index: number) => `${Math.min(index, 6) * 25}ms`;
+  "animate-in fade-in slide-in-from-bottom-2.5 duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] [--tw-animation-fill-mode:both] [--tw-animation-delay:var(--stagger)] motion-reduce:duration-150 motion-reduce:[--tw-enter-translate-y:0] motion-reduce:[--tw-animation-delay:0s]";
+const ORB_ENTER = "animate-[tl-pop_480ms_cubic-bezier(0.22,1,0.36,1)_var(--stagger)_backwards] motion-reduce:animate-none";
+/** Stagger 35ms per row, capped at 7 rows (245ms) so a long group never waits on its tail. */
+const staggerOf = (index: number) => `${Math.min(index, 7) * 35}ms`;
+/** What springs: it goes a little past its mark and comes back. */
+const SPRING = "ease-[cubic-bezier(0.34,1.56,0.64,1)]";
+/** A row's measures by its depth. The orb, the padding and the tree's rail all follow them. */
+const ROOT_SIZE = "[--orb:32px] [--pad:9px] group-data-compact/list:[--orb:24px] group-data-compact/list:[--pad:4px]";
+const AGENT_SIZE = "[--orb:26px] [--pad:8px] group-data-compact/list:[--orb:24px] group-data-compact/list:[--pad:4px]";
+/** Workflow agents come by the dozen: one line each, tighter. */
+const WORKER_SIZE = "[--orb:22px] [--pad:5px]";
 /** Folding is quieter than unfolding: a 100ms fade on bb's ease-in, then the rows go. */
 const FOLD_MS = 100;
 const FOLD_EXIT = "animate-out fade-out duration-100 ease-in [--tw-animation-fill-mode:forwards]";
 
-/** Shape says how an agent came to exist; colour stays reserved for status. */
-const KINDS: Record<AgentKind, { icon: string; label: string }> = {
-  spawned: { icon: "ChildThread", label: "spawned" },
-  fork: { icon: "Fork", label: "fork" },
-  workflow: { icon: "Workflow", label: "workflow" },
-};
-/** Claude Code's Agent tool runs subagents inside the thread; bb lists them in no thread list. */
-const SUBAGENT_KIND = { icon: "UserRound", label: "subagent" };
 const CLAUDE_CODE = "claude-code";
 /** How often a thread's subagents are read again while one of them runs. */
 const SUBAGENT_REFRESH_MS = 10_000;
@@ -168,7 +167,7 @@ interface FoldInfo {
   key: string;
   open: boolean;
   summary: AgentSummary;
-  /** Names the row in the pill's accessible label. */
+  /** Names the row in the beads' accessible label. */
   name: string;
 }
 
@@ -611,8 +610,8 @@ function OrganizerList({
     return (
       <div className="flex flex-col gap-4 px-4 py-3" aria-busy="true" aria-label="Loading threads">
         {[0, 1, 2, 3, 4].map((i) => (
-          <div key={i} className="flex animate-pulse gap-2.5 motion-reduce:animate-none">
-            <span className="size-5 shrink-0 rounded-md bg-state-hover" />
+          <div key={i} style={{ animationDelay: `${i * 120}ms` }} className="flex animate-pulse gap-3 motion-reduce:animate-none">
+            <span className="size-8 shrink-0 rounded-full bg-state-hover" />
             <span className="flex flex-1 flex-col gap-1.5 py-0.5">
               <span className="h-3 w-4/5 rounded bg-state-hover" />
               <span className="h-2.5 w-2/5 rounded bg-state-hover" />
@@ -839,7 +838,7 @@ function OrganizerList({
         <Peek
           thread={peekedThread}
           place={[context.labelOf(peekedThread), peekedThread.environment?.branchName].filter(Boolean).join(" · ")}
-          tile={<StatusIcon thread={peekedThread} />}
+          tile={<ThreadOrb thread={peekedThread} />}
           pullRequests={
             context.prsOf(peekedThread).length > 0 ? (
               <div className="border-t border-border">
@@ -1153,7 +1152,7 @@ function RowTree({
       : null;
   const subtitle = context.subtitleOf(node.thread);
   return (
-    <div className="group/tree flex flex-col">
+    <div className={cn("flex flex-col", node.kind === null ? ROOT_SIZE : node.kind === "workflow" ? WORKER_SIZE : AGENT_SIZE)}>
       <Row thread={node.thread} kind={node.kind} index={index} context={context} fold={fold} parentSubtitle={parentSubtitle} />
       {fold ? (
         <Fold open={open}>
@@ -1178,9 +1177,9 @@ function RowTree({
 }
 
 /**
- * The agents under a row, drawn as a tree: a rail lined up with the row's status tile (1px
- * row border + 8px padding + half the 20px tile), a tick from it to each agent's tile, and
- * the rail ending at the last one. Stays mounted through the fold fade.
+ * The agents under a row, drawn as a tree: a rail from the middle of the row's orb (1px row
+ * border + 8px padding + half the orb), a tick from it to each agent's orb, and the rail ending
+ * at the last one. It grows down as it opens, and stays mounted through the fold fade.
  */
 function Fold({ open, children }: { open: boolean; children: ReactNode }) {
   const [mounted, setMounted] = useState(open);
@@ -1194,9 +1193,9 @@ function Fold({ open, children }: { open: boolean; children: ReactNode }) {
   return (
     <div
       className={cn(
-        "ml-[19px] flex flex-col pl-[5px]",
-        "[&>*]:relative [&>*]:before:pointer-events-none [&>*]:before:absolute [&>*]:before:top-0 [&>*]:before:bottom-0 [&>*]:before:-left-[5px] [&>*]:before:w-px [&>*]:before:bg-border [&>*:last-child]:before:bottom-auto [&>*:last-child]:before:h-[19px]",
-        "[&>*]:after:pointer-events-none [&>*]:after:absolute [&>*]:after:top-[19px] [&>*]:after:-left-[5px] [&>*]:after:h-px [&>*]:after:w-[13px] [&>*]:after:bg-border",
+        "ml-[calc(9px+var(--orb)/2)] flex flex-col pl-[4px]",
+        "*:relative *:before:pointer-events-none *:before:absolute *:before:inset-y-0 *:before:-left-[4px] *:before:w-px *:before:origin-top *:before:animate-[tl-grow_320ms_cubic-bezier(0.22,1,0.36,1)] *:before:bg-border *:last:before:bottom-auto *:last:before:h-[calc(1px+var(--pad)+var(--orb)/2)]",
+        "*:after:pointer-events-none *:after:absolute *:after:top-[calc(1px+var(--pad)+var(--orb)/2)] *:after:-left-[4px] *:after:h-px *:after:w-[11px] *:after:origin-left *:after:animate-[tl-fill_320ms_cubic-bezier(0.22,1,0.36,1)] *:after:bg-border motion-reduce:*:before:animate-none motion-reduce:*:after:animate-none",
         !open && FOLD_EXIT,
       )}
     >
@@ -1225,21 +1224,19 @@ function WorkflowGroupView({
         ? STATUS_LOOKS.workflow!
         : DONE;
   return (
-    <div className="group/tree flex flex-col">
+    <div className={cn("flex flex-col", AGENT_SIZE)}>
       <div
-        className={cn("relative flex items-start gap-2.5 rounded-lg border border-transparent px-2 py-2", ROW_ENTER)}
+        className={cn("group/row relative flex items-start gap-3 rounded-xl border border-transparent px-2 py-(--pad)", ROW_ENTER)}
         style={{ ["--stagger" as string]: staggerOf(index) }}
       >
-        <StatusTile look={look} />
+        <Orb look={look}>
+          <Icon name="Workflow" className="size-full" />
+        </Orb>
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[13px] leading-5 text-foreground/80">{group.label}</span>
-          <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-            <Icon name={KINDS.workflow.icon} className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">{KINDS.workflow.label}</span>
-            <AgentPill
-              fold={{ key: group.key, open, summary, name: group.label }}
-              onToggle={() => context.toggleFold(group.key)}
-            />
+          <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
+            <span className="truncate">workflow</span>
+            <AgentBeads fold={{ key: group.key, open, summary, name: group.label }} onToggle={() => context.toggleFold(group.key)} />
           </div>
         </div>
       </div>
@@ -1252,55 +1249,44 @@ function WorkflowGroupView({
   );
 }
 
-/** A status look's colour alone: its spin or pulse belongs to the icon, never to text. */
-const textColourOf = (className: string) =>
-  className
-    .split(" ")
-    .filter((c) => c.startsWith("text-"))
-    .join(" ");
+/** Most beads a row shows; the number beside them counts all its agents. */
+const BEADS = 4;
 
 /**
- * The fold control on a row with agents: chevron, count, and the most urgent state among
- * them (needs you, then failed, then running), so a folded row still reports its agents.
+ * The fold control on a row with agents: a bead per agent, coloured by its state with the most
+ * urgent first, so a folded row still reports them. They spread out under the pointer.
  */
-function AgentPill({ fold, onToggle }: { fold: FoldInfo; onToggle: () => void }) {
+function AgentBeads({ fold, onToggle }: { fold: FoldInfo; onToggle: () => void }) {
   const { summary, open } = fold;
   const count = `${summary.count} ${summary.count === 1 ? "agent" : "agents"}`;
-  const state = summary.needs
-    ? { look: STATUS_LOOKS["waiting-for-input"]!, count: summary.needs, text: `${summary.needs} needs you` }
-    : summary.failed
-      ? { look: FAILED, count: summary.failed, text: `${summary.failed} failed` }
-      : summary.running
-        ? { look: RUNNING, count: summary.running, text: `${summary.running} running` }
-        : null;
+  const states = [
+    { n: summary.needs, className: "bg-warning-text", text: "needs you" },
+    { n: summary.failed, className: "bg-destructive-text", text: "failed" },
+    { n: summary.running, className: "bg-sky-500 animate-[tl-bead_1.4s_ease-in-out_infinite] motion-reduce:animate-none", text: "running" },
+    { n: summary.count - summary.needs - summary.failed - summary.running, className: "bg-success-foreground/70", text: "" },
+  ];
+  const beads = states.flatMap((state) => Array.from({ length: Math.min(state.n, BEADS) }, () => state.className)).slice(0, BEADS);
+  const said = states.filter((state) => state.n > 0 && state.text).map((state) => `${state.n} ${state.text}`);
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      title={state?.text}
-      aria-label={`${open ? "Fold" : "Unfold"} ${count} of ${fold.name}${state ? `, ${state.text}` : ""}`}
-      className="relative z-10 ml-auto flex shrink-0 items-center gap-1 rounded-md border border-border bg-state-hover/50 py-px pr-1.5 pl-0.5 font-mono text-[11px] leading-4 text-muted-foreground transition-colors duration-150 ease-out hover:bg-state-hover hover:text-foreground"
+      title={[count, ...said].join(", ")}
+      aria-label={`${open ? "Fold" : "Unfold"} ${count} of ${fold.name}${said.map((text) => `, ${text}`).join("")}`}
+      className="group/beads relative z-10 -my-1 ml-auto flex shrink-0 items-center gap-2 rounded-full py-1 pr-1.5 pl-2 text-xs leading-4 text-muted-foreground tabular-nums transition-[background-color,color,scale] duration-150 ease-out hover:bg-state-hover hover:text-foreground active:scale-92"
     >
-      <Icon
-        name="ChevronRight"
-        className={cn("size-3 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")}
-        aria-hidden
-      />
-      <span>{count}</span>
-      {state ? (
-        <>
-          <Icon
-            name={state.look.icon}
-            className={cn("size-3 motion-reduce:animate-none", state.look.className)}
-            aria-hidden
+      <span className="flex" aria-hidden>
+        {beads.map((className, i) => (
+          <span
+            key={i}
+            style={{ transitionDelay: `${i * 25}ms` }}
+            className={cn("ml-[3px] size-2 rounded-full transition-[margin,translate] duration-300 first:ml-0 group-hover/beads:ml-1.5 group-hover/beads:-translate-y-px group-hover/beads:first:ml-0 motion-reduce:transition-none", SPRING, className)}
           />
-          {/* The number alone, as in the header's chips: the icon says which state, and the live step needs the room. */}
-          <span className={textColourOf(state.look.className)}>{state.count}</span>
-        </>
-      ) : (
-        <Icon name={DONE.icon} className={cn("size-3", DONE.className)} aria-hidden />
-      )}
+        ))}
+      </span>
+      {summary.count}
+      <Icon name="ChevronRight" className={cn("size-3.5 transition-transform duration-300 motion-reduce:transition-none", SPRING, open && "rotate-90")} aria-hidden />
     </button>
   );
 }
@@ -1334,7 +1320,7 @@ function Row({
       ? ownSubtitle
       : kind === "workflow"
         ? null
-        : [KINDS[kind].label, ownSubtitle !== parentSubtitle ? ownSubtitle : null].filter(Boolean).join(" · ");
+        : [kind, ownSubtitle !== parentSubtitle ? ownSubtitle : null].filter(Boolean).join(" · ");
   const branch = thread.environment?.branchName ?? null;
   const requestRename = () => setRenaming(true);
   const { hasUnsubmittedDraft } = useSidebarThreadDraft(thread.id);
@@ -1373,12 +1359,11 @@ function Row({
         onPointerEnter={arm}
         onFocus={arm}
         className={cn(
-          "group/row relative flex items-start gap-2.5 rounded-lg border px-2 transition-[background-color,border-color,opacity,scale] duration-150 ease-out active:scale-[0.985] has-[button:active]:scale-100 motion-reduce:active:scale-100",
-          // Workflow agents come by the dozen: one line each, tighter.
-          kind === "workflow" ? "py-1.5" : "py-2 group-data-compact/list:py-1",
+          "group/row relative flex items-start gap-3 rounded-xl border px-2 py-(--pad) transition-[background-color,border-color,opacity,scale] duration-200 active:scale-[0.97] has-[button:active]:scale-100 motion-reduce:active:scale-100",
+          SPRING,
           // The open thread: filled, outlined, and marked by an accent bar on its left edge.
           active
-            ? "border-border bg-linear-to-r from-primary/15 via-state-active to-state-active before:absolute before:inset-y-2 before:-left-px before:w-0.5 before:origin-center before:rounded-full before:bg-primary before:shadow-[0_0_8px_var(--primary)] before:transition-[scale] before:duration-200 before:ease-out starting:before:scale-y-0 motion-reduce:before:transition-none"
+            ? "border-border bg-linear-to-r from-primary/15 via-state-active to-state-active before:absolute before:inset-y-2.5 before:-left-px before:w-0.5 before:origin-center before:rounded-full before:bg-primary before:shadow-[0_0_8px_var(--primary)] before:transition-[scale] before:duration-200 before:ease-out starting:before:scale-y-0 motion-reduce:before:transition-none"
             : // Needs you and failed tint the whole row, so they show from the far end of a long list.
               badge?.tone === "warning"
               ? "border-transparent bg-warning-text/8"
@@ -1394,28 +1379,74 @@ function Row({
       >
         {justFinished ? (
           // One pass of green over the row when its run ends in front of you.
-          <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg motion-reduce:hidden" aria-hidden>
+          <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl motion-reduce:hidden" aria-hidden>
             <span className="absolute inset-y-0 -left-1/2 w-1/2 bg-linear-to-r from-transparent via-success-foreground/25 to-transparent animate-out slide-out-to-right-[300%] duration-700 ease-out [--tw-animation-fill-mode:forwards]" />
           </span>
         ) : null}
-        <StatusIcon thread={thread} />
-        {/* Over the status icon: a checkbox, on hover or while rows are being picked. */}
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={selected}
-          aria-label={`Select ${thread.displayTitle}`}
-          tabIndex={-1}
-          onClick={(event) => context.select(thread.id, event.shiftKey)}
-          className={cn(
-            "absolute left-2 z-10 flex size-5 items-center justify-center rounded-md border border-border bg-background text-primary-foreground opacity-0 transition-[opacity,background-color,border-color,transform] duration-150 ease-out hover:border-primary hover:opacity-100 active:scale-90 group-data-selecting/list:opacity-100",
-            kind === "workflow" ? "top-1.5" : "top-2 group-data-compact/list:top-1",
-            selected && "border-primary bg-primary",
-          )}
-        >
-          {selected ? <Icon name="Check" className="size-3.5 animate-in zoom-in-50 duration-150" aria-hidden /> : null}
-        </button>
-        <div className="flex min-w-0 flex-1 flex-col">
+        {/* The orb: hover it for the agent's card, click it to pick the row. It turns over to a checkbox. */}
+        <AgentCard
+          providerId={thread.providerId}
+          threadId={thread.id}
+          disabled={cardsOff}
+          about={{
+            orb: <ThreadOrb thread={thread} />,
+            title: thread.displayTitle,
+            colour: badge ? BADGE_COLOURS[badge.tone] : "text-muted-foreground",
+            state: badge ? <StateLine badge={badge} since={since} /> : `Last active ${formatAge(context.now - thread.latestAttentionAt)} ago`,
+            place: [context.labelOf(thread), branch].filter(Boolean).join(" · "),
+            running: badge?.tone === "running",
+          }}
+          trigger={
+            <span
+              data-orb=""
+              tabIndex={0}
+              role="group"
+              aria-label={`Agent of ${thread.displayTitle}`}
+              className={cn(
+                "group/orb relative z-10 shrink-0 rounded-full outline-none transition-[scale] duration-200 ease-out perspective-[240px] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar",
+              )}
+            >
+              <span className={cn("flex", ORB_ENTER)}>
+                <span
+                  className={cn(
+                    "flex transition-transform duration-350 backface-hidden group-hover/orb:rotate-y-180 group-active/row:scale-88 group-data-selecting/list:rotate-y-180 motion-reduce:transition-none",
+                    SPRING,
+                  )}
+                >
+                  <ThreadOrb thread={thread} burst={justFinished} />
+                </span>
+              </span>
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={selected}
+                aria-label={`Select ${thread.displayTitle}`}
+                tabIndex={-1}
+                onClick={(event) => context.select(thread.id, event.shiftKey)}
+                className="absolute inset-0 cursor-pointer rounded-full"
+              >
+                {armed || selected || context.selected.length > 0 ? (
+                  <span
+                    className={cn(
+                      "absolute inset-0 flex -rotate-y-180 items-center justify-center rounded-full border-2 border-foreground/25 bg-background text-primary-foreground transition-[transform,background-color,border-color] duration-350 backface-hidden group-hover/orb:rotate-y-0 group-data-selecting/list:rotate-y-0 hover:border-primary motion-reduce:transition-none",
+                      SPRING,
+                      selected && "border-primary bg-primary",
+                    )}
+                    aria-hidden
+                  >
+                    <Icon
+                      key={String(selected)}
+                      name="Check"
+                      className={cn("size-1/2", selected ? "animate-[tl-pop_320ms_cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none" : "text-foreground/30")}
+                    />
+                  </span>
+                ) : null}
+              </button>
+            </span>
+          }
+        />
+        {/* At least as tall as the orb, so one line sits at its middle. */}
+        <div className="flex min-h-(--orb) min-w-0 flex-1 flex-col justify-center">
           {renaming ? (
             <InlineInput
               initial={thread.title ?? thread.displayTitle}
@@ -1438,7 +1469,7 @@ function Row({
               data-sidebar-thread-shortcut-target=""
               data-sidebar-thread-id={thread.id}
               className={cn(
-                "min-w-0 flex-1 truncate text-[13px] leading-5 outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
+                "min-w-0 flex-1 truncate text-[13px] leading-5 outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
                 thread.isUnread
                   ? "font-medium text-foreground"
                   : kind === null
@@ -1448,9 +1479,9 @@ function Row({
             >
               {context.tokens.length > 0 ? <Marked text={thread.displayTitle} tokens={context.tokens} /> : <ThreadTitle threadId={thread.id} />}
             </a>
-            {/* Jump key while the modifier is held, else the state pill or the age; hovering swaps them for the row's buttons. */}
-            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground/80 tabular-nums transition-opacity duration-150 ease-out group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0 group-data-selecting/list:opacity-100!">
-              {hasUnsubmittedDraft ? <Icon name="Edit" className="size-3" aria-label="Unsent draft" /> : null}
+            {/* Jump key while the modifier is held, else the state's time or the age. Under the pointer it makes room for the row's buttons, so they never cover the title. */}
+            <span className="flex shrink-0 items-center justify-end gap-1.5 text-xs leading-5 text-muted-foreground tabular-nums group-hover/row:min-w-[84px] group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:min-w-[84px] group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:min-w-[84px] group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0 group-data-selecting/list:min-w-0! group-data-selecting/list:opacity-100!">
+              {hasUnsubmittedDraft ? <Icon name="Edit" className="size-3.5" aria-label="Unsent draft" /> : null}
               {shortcut ? (
                 <kbd className="rounded border border-border bg-background px-1 font-mono leading-4 text-foreground animate-in fade-in zoom-in-90 duration-100">
                   {shortcut.label}
@@ -1467,39 +1498,29 @@ function Row({
             </span>
             </div>
           )}
-          <div
-            className={cn(
-              "mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground",
-              // Compact rows keep this line only while it has news: a live step, or agents.
-              badge?.tone !== "running" && !fold && "group-data-compact/list:hidden",
-            )}
-          >
-            <ProviderBadge providerId={thread.providerId} threadId={thread.id} />
-            {kind === "spawned" || kind === "fork" ? (
-              <Icon name={KINDS[kind].icon} className="size-3.5 shrink-0" aria-hidden />
-            ) : null}
-            {step ? (
-              // While it runs the line says what it is doing; keyed, so each new step rolls in.
-              <span
-                key={step}
-                title={[step, subtitle].filter(Boolean).join("\n")}
-                className="truncate text-sky-500 animate-in fade-in slide-in-from-bottom-1 duration-200 ease-out motion-reduce:[--tw-enter-translate-y:0]"
-              >
-                {step}
-              </span>
-            ) : /* By project the line names the branch; skip it when the PR line below says the same. */
-            subtitle && subtitle !== prs[0]?.headRefName ? (
-              // No branch glyph on the row: a git icon there read as a PR. The branch is in the tooltip.
-              <span
-                className="truncate"
-                title={[thread.environment?.path, branch && `Branch ${branch}`].filter(Boolean).join("\n") || undefined}
-              >
-                {subtitle}
-              </span>
-            ) : null}
-            {fold ? <AgentPill fold={fold} onToggle={() => context.toggleFold(fold.key)} /> : null}
-          </div>
-          {/* Its pull request, on a line of its own: the state icon, then the branch it was opened from. */}
+          {/* Words only: what it is doing now, else where it runs. Compact rows keep the line while it has news. */}
+          {step || subtitle || fold ? (
+            <div
+              className={cn(
+                "mt-0.5 flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground",
+                !step && !fold && "group-data-compact/list:hidden",
+              )}
+            >
+              {step ? (
+                <span title={[step, subtitle].filter(Boolean).join("\n")} className="truncate text-sky-500">
+                  <StepText step={step} />
+                </span>
+              ) : subtitle ? (
+                <span
+                  className="truncate"
+                  title={[thread.environment?.path, branch && `Branch ${branch}`].filter(Boolean).join("\n") || undefined}
+                >
+                  {subtitle}
+                </span>
+              ) : null}
+              {fold ? <AgentBeads fold={fold} onToggle={() => context.toggleFold(fold.key)} /> : null}
+            </div>
+          ) : null}
           {prs.length > 0 ? (
             <div className="mt-2 flex min-w-0 group-data-compact/list:hidden">
               <PrSummary prs={prs} myPrs={context.myPrs} onNavigate={context.onNavigate} disabled={cardsOff} />
@@ -1575,7 +1596,9 @@ function SearchField({
   );
 }
 
-/** A row's buttons: what its state calls for, peek, archive, then bb's whole menu. A narrow list keeps those the menu lacks. */
+const ROW_BUTTON = "rounded-lg p-1.5 [&_svg]:size-4 hover:bg-foreground/10";
+
+/** A row's three buttons: the one its state calls for, peek, and bb's whole menu (snooze is in there). */
 function RowActions({
   thread,
   badge,
@@ -1588,54 +1611,38 @@ function RowActions({
   requestRename: () => void;
 }) {
   const sdk = useSdk();
-  const snoozed = context.snoozeOf(thread) !== null;
   const failed = (error: unknown) => showErrorToast({ error, fallbackMessage: "That didn't work" });
+  const act =
+    context.snoozeOf(thread) !== null
+      ? { icon: "BellDot", label: "Wake now", run: () => context.wake([thread.id]) }
+      : badge?.tone === "running"
+        ? { icon: "Square", label: "Stop", run: () => void sdk.threads.stop({ threadId: thread.id }).catch(failed) }
+        : thread.status === "error"
+          ? { icon: "RotateCcw", label: "Retry", run: () => void sdk.threads.retry({ threadId: thread.id }).catch(failed) }
+          : { icon: "Archive", label: "Archive", run: () => context.archive([thread.id]) };
   return (
     <div
       data-row-actions=""
-      className="pointer-events-none absolute top-1 right-1 z-10 flex translate-x-1 items-center gap-px rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-sm starting:translate-x-1! starting:opacity-0! transition-[opacity,transform] duration-150 ease-out group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:translate-x-0 has-[[data-state=open]]:opacity-100 group-data-selecting/list:hidden group-data-dragging/list:hidden"
+      // In the title's line, where the time was. Each button springs in after the one before it.
+      className="pointer-events-none absolute top-(--pad) right-1.5 z-10 -mt-1 flex items-center opacity-0 *:transition-[color,background-color,transform] *:duration-300 not-has-[[data-state=open]]:not-group-hover/row:*:translate-x-2 not-has-[[data-state=open]]:not-group-hover/row:*:scale-75 *:nth-2:delay-30 *:nth-3:delay-60 motion-reduce:*:transition-none group-hover/row:pointer-events-auto group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 group-data-selecting/list:hidden group-data-dragging/list:hidden"
     >
-      {snoozed ? (
-        <HeaderButton icon="BellDot" label="Wake now" className="rounded-md p-1" tabIndex={-1} onClick={() => context.wake([thread.id])} />
-      ) : badge?.tone === "running" ? (
-        <HeaderButton
-          icon="Square"
-          label="Stop"
-          className="rounded-md p-1 hover:text-destructive-text"
-          tabIndex={-1}
-          onClick={() => void sdk.threads.stop({ threadId: thread.id }).catch(failed)}
-        />
-      ) : thread.status === "error" ? (
-        <HeaderButton
-          icon="RotateCcw"
-          label="Retry"
-          className="rounded-md p-1"
-          tabIndex={-1}
-          onClick={() => void sdk.threads.retry({ threadId: thread.id }).catch(failed)}
-        />
-      ) : context.canSnooze(thread.id) ? (
-        <SnoozeMenu
-          onPick={(until) => context.snooze([thread.id], until)}
-          trigger={<HeaderButton icon="Clock" label="Snooze" className="rounded-md p-1 @max-[14rem]/list:hidden" tabIndex={-1} />}
-        />
-      ) : null}
+      <HeaderButton icon={act.icon} label={act.label} className={cn(ROW_BUTTON, act.label === "Stop" && "hover:text-destructive-text [&_svg]:scale-75 [&_svg]:fill-current")} tabIndex={-1} onClick={act.run} />
       {context.peek ? (
         <HeaderButton
           icon="Eye"
           label="Peek and reply (Space)"
           data-peek-button=""
           aria-expanded={context.peeked === thread.id}
-          className="rounded-md p-1"
+          className={ROW_BUTTON}
           tabIndex={-1}
           onClick={() => context.peek?.(thread.id)}
         />
       ) : null}
-      <HeaderButton icon="Archive" label="Archive" className="rounded-md p-1 @max-[14rem]/list:hidden" tabIndex={-1} onClick={() => context.archive([thread.id])} />
       <ThreadActionsMenu
         thread={thread}
         requestRename={requestRename}
         align="end"
-        trigger={(props) => <HeaderButton {...props} icon="MoreHorizontal" label="Thread actions" className={cn(props.className, "rounded-md p-1")} />}
+        trigger={(props) => <HeaderButton {...props} icon="MoreHorizontal" label="Thread actions" className={cn(props.className, ROW_BUTTON)} />}
       />
     </div>
   );
@@ -1656,29 +1663,6 @@ function Marked({ text, tokens }: { text: string; tokens: readonly string[] }) {
   );
 }
 
-type StatusLook = { icon: string; className: string; label: string };
-const RUNNING: StatusLook = { icon: "Spinner", className: "animate-spin text-sky-500", label: "Running" };
-const FAILED: StatusLook = { icon: "CircleX", className: "text-destructive-text", label: "Failed" };
-const DONE: StatusLook = { icon: "CircleCheck", className: "text-success-foreground/70", label: "Done" };
-/** Coloured looks for bb's indicator kinds; bb's own glyph is monochrome. */
-const STATUS_LOOKS: Record<string, StatusLook> = {
-  runtime: RUNNING,
-  "background-agent": { ...RUNNING, label: "Background agent running" },
-  "background-command": { ...RUNNING, label: "Background command running" },
-  workflow: { ...RUNNING, className: "animate-spin text-indigo-500", label: "Workflow running" },
-  goal: { icon: "Star", className: "text-warning-text", label: "Working on a goal" },
-  "plan-mode": { icon: "ListView", className: "text-violet-500", label: "Planning" },
-  // Pulses until answered: the one loop here, and it reports a live state.
-  "waiting-for-input": {
-    icon: "CircleQuestion",
-    className: "text-warning-text animate-pulse motion-reduce:animate-none",
-    label: "Needs you",
-  },
-  "queued-waiting": { icon: "Clock", className: "text-sky-500", label: "Message queued" },
-  "queued-failed": { ...FAILED, label: "Queued message failed" },
-  "unread-error": FAILED,
-  "unread-success": { ...DONE, className: "text-success-foreground", label: "Finished, not read yet" },
-};
 const BADGE_COLOURS: Record<BadgeTone, string> = {
   running: "text-sky-500",
   warning: "text-warning-text",
@@ -1689,35 +1673,48 @@ const BADGE_COLOURS: Record<BadgeTone, string> = {
 /** Each row's badge and when it began; module-level so it outlives the list remounting. */
 const BADGE_SINCE = new Map<string, { state: string; at: number }>();
 
-/** Elapsed time while running, the local time it began otherwise, on a pill tinted by state. */
+/** Run time while running; for any other state the local time it began, on a pill tinted by it. */
 function StatePill({ badge, since }: { badge: RowBadge; since: number }) {
   const running = badge.tone === "running";
   return (
-    <span
-      title={`${badge.label} since ${new Date(since).toLocaleString()}`}
-      className={cn("relative flex items-center gap-1 rounded-full px-1.5", BADGE_COLOURS[badge.tone])}
-    >
-      <span className="absolute inset-0 rounded-full bg-current opacity-10" aria-hidden />
-      {/* No icon: the row's status tile already shows it. */}
-      {running ? null : <span className="relative size-1.5 rounded-full bg-current" aria-hidden />}
+    <span title={`${badge.label} since ${new Date(since).toLocaleString()}`} className={cn("relative font-medium", BADGE_COLOURS[badge.tone], !running && "rounded-full px-2 leading-5")}>
+      {running ? null : <span className="absolute inset-0 rounded-full bg-current opacity-10" aria-hidden />}
       <span className="sr-only">{badge.label}</span>
       <span className="relative">{running ? <Elapsed since={since} /> : formatClock(since)}</span>
     </span>
   );
 }
 
-/** Time since `since`, ticking every second on its own so the list doesn't re-render. */
+/** The same in words, for the agent's card. */
+function StateLine({ badge, since }: { badge: RowBadge; since: number }) {
+  return badge.tone === "running" ? (
+    <>
+      {badge.label} for <Elapsed since={since} />
+    </>
+  ) : (
+    `${badge.label} since ${formatClock(since)}`
+  );
+}
+
+/** Time since `since`, ticking every second on its own so the list doesn't re-render. A digit that changes rolls in. */
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  return formatDuration(now - since);
+  const text = formatDuration(now - since);
+  return (
+    <span className="inline-flex" aria-label={text}>
+      {[...text].map((char, i) => (
+        // From the end, so a longer time doesn't renew every digit.
+        <span key={`${text.length - i}${char}`} aria-hidden className="whitespace-pre animate-in fade-in slide-in-from-bottom-2 duration-250 ease-out motion-reduce:animate-none">
+          {char}
+        </span>
+      ))}
+    </span>
+  );
 }
-
-/** Kinds bb shows even over another plugin's row status. */
-const OVERRIDES_ROW_STATUS = new Set(["runtime", "unread-error", "waiting-for-input"]);
 
 /**
  * A Claude Code subagent under the thread that ran it: label, state, steps and run time.
@@ -1737,6 +1734,8 @@ function SubagentRow({
   const look = SUBAGENT_LOOKS[agent.state];
   const steps = `${agent.steps} ${agent.steps === 1 ? "step" : "steps"}`;
   const duration = formatDuration(agent.durationMs ?? Date.now() - agent.startedAt);
+  // It has no thread, so no logo of its own: a person says subagent.
+  const person = <Icon name="UserRound" fallback="ChildThread" className="size-full" />;
   return (
     <a
       href={subagentHref(thread.id, agent.id)}
@@ -1746,56 +1745,39 @@ function SubagentRow({
       onClick={context.onNavigate}
       aria-label={`${agent.label}: ${look.label}, ${steps}, ${duration}. Opens its prompt, steps and report`}
       className={cn(
-        // Padding stands in for the other rows' 1px border, so the tree's rail lines up.
-        "relative flex cursor-pointer items-start gap-2.5 rounded-lg p-[9px] transition-[scale] duration-150 ease-out active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-ring",
+        "group/row relative flex cursor-pointer items-start gap-3 rounded-xl border border-transparent px-2 py-(--pad) transition-[scale] duration-200 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring",
+        SPRING,
+        AGENT_SIZE,
         ROW_ENTER,
       )}
       style={{ ["--stagger" as string]: staggerOf(index) }}
     >
-      <StatusTile look={look} />
+      <AgentCard
+        providerId={thread.providerId}
+        threadId={thread.id}
+        subagentId={agent.id}
+        disabled={context.selected.length > 0 || context.dragging !== null || context.peeked !== null}
+        about={{
+          orb: <Orb look={look}>{person}</Orb>,
+          title: agent.label,
+          colour: textColourOf(look.className),
+          state: `${look.label} · ${steps}, ${duration}`,
+          place: null,
+          running: false,
+        }}
+        trigger={
+          <span data-orb="" className="relative z-10 shrink-0 transition-[scale] duration-200 ease-out">
+            <span className={cn("flex", ORB_ENTER)}>
+              <Orb look={look}>{person}</Orb>
+            </span>
+          </span>
+        }
+      />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-[13px] leading-5 text-foreground/80">{agent.label}</span>
-        <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-          <ProviderBadge providerId={thread.providerId} threadId={thread.id} subagentId={agent.id} focusable={false} />
-          <Icon name={SUBAGENT_KIND.icon} fallback="ChildThread" className="size-3.5 shrink-0" aria-hidden />
-          <span className="truncate">{[SUBAGENT_KIND.label, steps, duration].join(" · ")}</span>
-        </span>
+        <span className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">{["subagent", steps, duration].join(" · ")}</span>
       </span>
     </a>
-  );
-}
-
-function StatusIcon({ thread }: { thread: PluginSidebarThread }) {
-  const rowStatus = useSidebarThreadRowStatus(thread.id);
-  if (rowStatus && !OVERRIDES_ROW_STATUS.has(thread.indicator)) {
-    return (
-      <span title={rowStatus.label} className="flex size-5 shrink-0 items-center justify-center rounded-md bg-state-hover">
-        <ThreadStatusGlyph indicator={thread.indicator} rowStatus={rowStatus} size="compact" />
-      </span>
-    );
-  }
-  // An unknown (newer) indicator kind falls back to the thread's own status.
-  const look = STATUS_LOOKS[thread.indicator] ?? (thread.status === "error" ? FAILED : DONE);
-  return <StatusTile look={look} />;
-}
-
-/** A status icon on a 20px tile tinted with its own colour, so state reads at a glance. */
-function StatusTile({ look }: { look: StatusLook }) {
-  return (
-    // Keyed by look, so a status change remounts the tile and plays its entrance. A finished
-    // check overshoots slightly (a success moment); every other state settles on ease-out.
-    <span
-      key={look.label}
-      title={look.label}
-      className={cn(
-        "relative flex size-5 shrink-0 animate-in items-center justify-center fade-in zoom-in-50 duration-200 motion-reduce:duration-150 motion-reduce:[--tw-enter-scale:1]",
-        textColourOf(look.className),
-        look.icon === "CircleCheck" ? "ease-[cubic-bezier(0.34,1.56,0.64,1)]" : "ease-out",
-      )}
-    >
-      <span className="absolute inset-0 rounded-md bg-current opacity-10" aria-hidden />
-      <Icon name={look.icon} className={cn("relative size-3.5 motion-reduce:animate-none", look.className)} aria-label={look.label} />
-    </span>
   );
 }
 
