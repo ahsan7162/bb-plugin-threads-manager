@@ -226,6 +226,31 @@ export function laneOf<T extends ListThread>(node: TreeNode<T>): Lane {
   return node.thread.isUnread ? "unread" : "idle";
 }
 
+/** The words of a search, lower case. */
+export const queryTokens = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
+/** Whether every word shows up somewhere in the fields (title, project, branch, "#412"). */
+export function matchesQuery(tokens: readonly string[], fields: readonly (string | null | undefined)[]): boolean {
+  const text = fields.filter(Boolean).join("\n").toLowerCase();
+  return tokens.every((token) => text.includes(token));
+}
+
+/**
+ * The thread to open next: questions first, then failures, then unread results, in list order
+ * inside each. From one of them it moves on to the one after it, and wraps around.
+ */
+export function nextAttention<T extends ListThread>(threads: readonly T[], activeId: string | null): T | null {
+  const urgency = (thread: T) => {
+    const state = agentState(thread);
+    if (state === "needs") return 0;
+    // A failure already read has been dealt with.
+    if (thread.indicator === "unread-error" || thread.indicator === "queued-failed") return 1;
+    return state !== "running" && thread.isUnread ? 2 : 3;
+  };
+  const queue = [0, 1, 2].flatMap((level) => threads.filter((thread) => urgency(thread) === level));
+  const next = queue[(queue.findIndex((thread) => thread.id === activeId) + 1) % queue.length];
+  return next === undefined || next.id === activeId ? null : next;
+}
+
 /**
  * The workflow an agent belongs to, read from bb's default agent title "<workflow> · <n>".
  * shortcut: the sidebar view does not expose the run id, so two runs of one workflow under

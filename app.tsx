@@ -1,7 +1,7 @@
 // bb-plugin-threads-manager frontend: a replacement sidebar thread list.
 // Pinned, then your custom sections, then the rest by date, project/repo or status.
 // The list's motion has a file of its own.
-import { useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type ReactNode,  } from "react";
+import { startTransition, useEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import * as HoverCard from "@radix-ui/react-hover-card";
 import {
   ThreadTitle,
@@ -26,6 +26,7 @@ import {
 import { githubPrStatus, rpcContract, type PullRequest } from "./contract";
 import { useListMotion } from "./motion";
 import {
+  activityAt,
   agentNodes,
   badgeSince,
   buildLayout,
@@ -35,10 +36,13 @@ import {
   formatClock,
   formatDuration,
   isWorkflowWorker,
+  matchesQuery,
+  nextAttention,
   parsePrUrl,
   prDetailKey,
   prSignals,
   prsKey,
+  queryTokens,
   repoKey,
   rowBadge,
   scanKeyOfPrsKey,
@@ -170,6 +174,9 @@ const SUBAGENT_REFRESH_MS = 10_000;
 /** How long a row shows the sweep that says its run just finished. */
 const FINISH_MS = 1_200;
 
+/** What the palette commands act on: the list on screen, or null while bb shows another one. */
+let mountedList: { search: () => void; next: () => void } | null = null;
+
 /** A row with agents under it: its fold key, whether it is open, and what its agents are doing. */
 interface FoldInfo {
   key: string;
@@ -210,6 +217,8 @@ interface ListContext {
   /** Render time, for each row's activity age. */
   now: number;
   archive: (threadIds: readonly string[]) => void;
+  /** Search words, marked in each title. */
+  tokens: readonly string[];
 }
 
 /** The threads in some rows, everything nested under them included. */
@@ -234,9 +243,11 @@ function OrganizerList({
   /** The status bucket the list is narrowed to; not kept across reloads. */
   const [focus, setFocus] = useState<string | null>(null);
   const [compact, setCompact] = useLocalState<boolean>("compact", false, isBoolean);
+  const [query, setQuery] = useState("");
   const { requestArchive } = useThreadRequests();
   const list = useRef<HTMLDivElement>(null);
   const glow = useRef<HTMLDivElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const motion = useListMotion(list, glow);
 
   // Workflow agents are hidden threads; they show under the thread that started them.
@@ -311,6 +322,11 @@ function OrganizerList({
     if (pr.state !== "unknown") lastDetails.current.set(pr.url, pr);
   }
 
+  /** Every thread row on screen, top to bottom. */
+  const rowOrder = () =>
+    [...(list.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].map((row) => row.dataset.row!);
+  const tokens = useMemo(() => queryTokens(query), [query]);
+
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const context: ListContext = {
     activeThreadId,
@@ -344,6 +360,7 @@ function OrganizerList({
     archive: (ids) => {
       void requestArchive(ids).catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Couldn't archive" }));
     },
+    tokens,
   };
   const layoutOptions = { now: context.now, groupBy, labelOf: context.labelOf };
   // What wants a look, one bucket per thread by bb's indicator (workflow agents report through their owner).
@@ -362,6 +379,31 @@ function OrganizerList({
   // A focus whose last thread left clears itself, so the list never sticks on an empty filter.
   const focused = stats.find((stat) => stat.key === focus) ?? null;
   const layout = buildLayout(focused ? visible.filter(focused.match) : visible, sections, layoutOptions);
+  // A search looks everywhere, folded and nested threads included, and lists what it finds flat.
+  const find = (words: readonly string[]) =>
+    looked
+      .filter((t) =>
+        matchesQuery(words, [
+          t.displayTitle,
+          context.labelOf(t),
+          t.environment?.branchName,
+          ...context.prsOf(t).flatMap((pr) => [`#${pr.number}`, pr.headRefName]),
+        ]),
+      )
+      .sort((a, b) => activityAt(b, context.now) - activityAt(a, context.now));
+  const results =
+    tokens.length === 0
+      ? null
+      : find(tokens).map((thread): TreeNode<PluginSidebarThread> => ({ thread, kind: null, children: [], workflows: [] }));
+  const openFirst = (text: string) => {
+    const words = queryTokens(text);
+    const first = words.length > 0 ? find(words)[0] : undefined;
+    if (first) {
+      navigate.toThread(first.id);
+      onNavigate();
+    }
+    return first !== undefined;
+  };
   const roots = [...layout.pinned, ...layout.sections.flatMap((g) => g.nodes), ...layout.rest.flatMap((g) => g.nodes)];
 
   // Subagents are read only for Claude Code rows on screen: in an open group, under unfolded rows.
@@ -443,6 +485,52 @@ function OrganizerList({
       focusPrompt: true,
     });
 
+  // Questions first, then failures, then unread results, whatever is folded or filtered.
+  const upNext = nextAttention(looked, activeThreadId);
+  const goNext = () => {
+    if (!upNext) return;
+    navigate.toThread(upNext.id);
+    onNavigate();
+  };
+  const goNextRef = useRef(goNext);
+  goNextRef.current = goNext;
+  useEffect(() => {
+    const search = () => {
+      searchField.current?.focus();
+      searchField.current?.select();
+    };
+    const mounted = { search, next: () => goNextRef.current() };
+    mountedList = mounted;
+    const slash = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      if ((event.target as Element).closest?.("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      search();
+    };
+    window.addEventListener("keydown", slash);
+    return () => {
+      window.removeEventListener("keydown", slash);
+      if (mountedList === mounted) mountedList = null;
+    };
+  }, []);
+
+  const focusRow = (threadId: string | undefined) =>
+    list.current?.querySelector<HTMLElement>(`a[data-sidebar-thread-id="${CSS.escape(threadId ?? "")}"]`)?.focus();
+  // Up and Down walk the rows (from the search field too).
+  const onKeyDown = (event: KeyboardEvent) => {
+    const onRow = (event.target as HTMLElement).dataset.sidebarThreadId;
+    const inSearch = event.target === searchField.current;
+    if (event.metaKey || event.ctrlKey || event.altKey || (!onRow && !inSearch)) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const order = rowOrder();
+      const at = onRow ? order.indexOf(onRow) : -1;
+      const to = at + (event.key === "ArrowDown" ? 1 : -1);
+      event.preventDefault();
+      if (to < 0) searchField.current?.focus();
+      else focusRow(order[to]);
+    }
+  };
+
   if (status === "loading") {
     return (
       <div className="flex flex-col gap-4 px-4 py-3" aria-busy="true" aria-label="Loading threads">
@@ -475,6 +563,7 @@ function OrganizerList({
     <div
       ref={list}
       {...motion}
+      onKeyDown={onKeyDown}
       data-compact={compact ? "" : undefined}
       className="group/list @container/list relative flex flex-col gap-5 px-2 pb-4 text-sm"
     >
@@ -486,6 +575,7 @@ function OrganizerList({
         className="pointer-events-none absolute top-0 left-0 rounded-lg bg-state-hover transition-[transform,width,height,opacity] duration-150 ease-out motion-reduce:transition-none"
       />
       <div className="sticky top-0 z-20 -mx-2 flex flex-col gap-2.5 bg-sidebar px-2 pt-1 pb-2">
+        <SearchField field={searchField} count={looked.length} onSearch={(text) => startTransition(() => setQuery(text))} onOpen={openFirst} />
         <div className="flex flex-wrap items-center gap-1 px-1">
           <div
             className="relative grid min-w-36 flex-1 grid-cols-3 rounded-lg border border-border bg-state-hover/50 p-0.5 text-xs"
@@ -588,6 +678,17 @@ function OrganizerList({
               all quiet
             </span>
           ) : null}
+          {upNext ? (
+            <button
+              type="button"
+              title={`Open ${upNext.displayTitle}`}
+              onClick={goNext}
+              className="group/next ml-auto flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-foreground transition-[background-color,transform] duration-150 ease-out hover:bg-state-hover active:scale-95"
+            >
+              <span className="@max-[13rem]:sr-only">Next</span>
+              <Icon name="ArrowRight" className="size-3 transition-transform duration-150 ease-out group-hover/next:translate-x-0.5" aria-hidden />
+            </button>
+          ) : null}
         </div>
       </div>
       {creating ? (
@@ -600,24 +701,42 @@ function OrganizerList({
         />
       ) : null}
 
-      {layout.pinned.length > 0 ? group("pinned", "Pinned", layout.pinned) : null}
-      {layout.sections.map((g) =>
-        group(`section:${g.key}`, g.label, g.nodes, {
-          empty: "Move threads here from a thread's menu.",
-          newThread: () => newThreadIn(g.key),
-          section: {
-            rename: (name) => void sdk.threadSections.update({ id: g.key, name }),
-            remove: () => void sdk.threadSections.delete({ id: g.key }),
-          },
-        }),
-      )}
-      {layout.rest.map((g) =>
-        group(`${groupBy}:${g.key}`, g.label, g.nodes, {
-          newThread:
-            groupBy === "project"
-              ? () => navigate.toCompose({ projectId: g.nodes[0]!.thread.projectId, focusPrompt: true })
-              : undefined,
-        }),
+      {results ? (
+        <section className="flex flex-col gap-0.5" aria-label="Search results">
+          <p role="status" className="flex h-7 items-center px-2 font-mono text-[11px] text-muted-foreground">
+            {results.length === 0 ? "No thread matches" : `${results.length} ${results.length === 1 ? "match" : "matches"}`}
+          </p>
+          {results.map((node, index) => (
+            <RowTree key={node.thread.id} node={node} index={index} context={context} />
+          ))}
+          {results.length === 0 ? (
+            <p className="mx-1 rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+              Search looks at titles, projects, branches and PR numbers.
+            </p>
+          ) : null}
+        </section>
+      ) : (
+        <>
+          {layout.pinned.length > 0 ? group("pinned", "Pinned", layout.pinned) : null}
+          {layout.sections.map((g) =>
+            group(`section:${g.key}`, g.label, g.nodes, {
+              empty: "Move threads here from a thread's menu.",
+              newThread: () => newThreadIn(g.key),
+              section: {
+                rename: (name) => void sdk.threadSections.update({ id: g.key, name }),
+                remove: () => void sdk.threadSections.delete({ id: g.key }),
+              },
+            }),
+          )}
+          {layout.rest.map((g) =>
+            group(`${groupBy}:${g.key}`, g.label, g.nodes, {
+              newThread:
+                groupBy === "project"
+                  ? () => navigate.toCompose({ projectId: g.nodes[0]!.thread.projectId, focusPrompt: true })
+                  : undefined,
+            }),
+          )}
+        </>
       )}
       {visible.length === 0 ? (
         <p className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
@@ -1045,7 +1164,7 @@ function Row({
                     : "text-foreground/80",
               )}
             >
-              <ThreadTitle threadId={thread.id} />
+              {context.tokens.length > 0 ? <Marked text={thread.displayTitle} tokens={context.tokens} /> : <ThreadTitle threadId={thread.id} />}
             </a>
             {/* Jump key while the modifier is held, else the state pill or the age; hovering swaps them for the row's buttons. */}
             <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground/80 tabular-nums transition-opacity duration-150 ease-out group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0">
@@ -1100,6 +1219,69 @@ function Row({
   );
 }
 
+/**
+ * The search box. It keeps its own text, and the list follows as a transition: in a long list a
+ * letter shows at once and the rows catch up. `onOpen` gets what is typed now, not what the list shows.
+ */
+function SearchField({
+  field,
+  count,
+  onSearch,
+  onOpen,
+}: {
+  field: RefObject<HTMLInputElement | null>;
+  count: number;
+  onSearch: (text: string) => void;
+  /** Opens the first match; false when there is none. */
+  onOpen: (text: string) => boolean;
+}) {
+  const [text, setText] = useState("");
+  const change = (next: string) => {
+    setText(next);
+    onSearch(next);
+  };
+  return (
+    <div className="relative mx-1">
+      <Icon name="Search" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+      <input
+        ref={field}
+        type="text"
+        role="searchbox"
+        value={text}
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            change("");
+            event.currentTarget.blur();
+          } else if (event.key === "Enter" && !event.nativeEvent.isComposing && onOpen(text)) {
+            change("");
+          }
+        }}
+        aria-label="Search threads"
+        placeholder={`Search ${count} ${count === 1 ? "thread" : "threads"}`}
+        className="peer h-8 w-full rounded-lg border border-border bg-state-hover/40 pr-8 pl-8 text-[13px] outline-none transition-[border-color,background-color,box-shadow] duration-150 ease-out placeholder:text-muted-foreground hover:bg-state-hover/70 focus:border-primary/60 focus:bg-background focus:shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]"
+      />
+      {text ? (
+        <button
+          type="button"
+          aria-label="Clear search"
+          onClick={() => {
+            change("");
+            field.current?.focus();
+          }}
+          className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md p-1 text-muted-foreground animate-in fade-in zoom-in-75 duration-150 hover:bg-state-hover hover:text-foreground"
+        >
+          <Icon name="X" className="size-3.5" aria-hidden />
+        </button>
+      ) : (
+        <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border px-1.5 font-mono text-[11px] leading-4 text-muted-foreground transition-opacity duration-150 peer-focus:opacity-0">
+          /
+        </kbd>
+      )}
+    </div>
+  );
+}
+
 /** A row's buttons: what its state calls for, archive, then bb's whole menu. A narrow list keeps those the menu lacks. */
 function RowActions({
   thread,
@@ -1144,6 +1326,21 @@ function RowActions({
         trigger={(props) => <HeaderButton {...props} icon="MoreHorizontal" label="Thread actions" className={cn(props.className, "rounded-md p-1")} />}
       />
     </div>
+  );
+}
+
+/** A title with the search's words marked. */
+function Marked({ text, tokens }: { text: string; tokens: readonly string[] }) {
+  const words = new RegExp(`(${tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  // split keeps the captured words, at the odd places.
+  return text.split(words).map((part, i) =>
+    i % 2 === 1 ? (
+      <mark key={i} className="rounded-xs bg-primary/25 text-foreground">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
   );
 }
 
@@ -1533,7 +1730,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadList({
     id: "organizer",
     title: "Thread organizer",
-    description: "Pinned, your sections, then threads by date, project or status.",
+    description: "Pinned, your sections, then threads by date, project or status, with search.",
     component: OrganizerList,
   });
   app.slots.experimental_tab({
@@ -1544,6 +1741,20 @@ export default definePluginApp((app) => {
     component: SubagentTab,
   });
   app.slots.experimental_threadAction(openSubagentAction);
+  app.commands.register({
+    id: "search",
+    title: "Search threads in the sidebar",
+    defaultShortcut: { key: "f", mod: true, alt: true },
+    isAvailable: () => mountedList !== null,
+    run: () => mountedList?.search(),
+  });
+  app.commands.register({
+    id: "next",
+    title: "Next thread that needs you",
+    defaultShortcut: { key: "j", mod: true, alt: true },
+    isAvailable: () => mountedList !== null,
+    run: () => mountedList?.next(),
+  });
   app.slots.navPanel({
     id: SUBAGENT_PAGE,
     path: SUBAGENT_PAGE,

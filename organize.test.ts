@@ -16,9 +16,12 @@ import {
   inferRepo,
   laneOf,
   linkedPrUrls,
+  matchesQuery,
   modelOfLine,
+  nextAttention,
   parsePrUrl,
   promptOfLine,
+  queryTokens,
   prSignals,
   rowBadge,
   prsKey,
@@ -532,4 +535,25 @@ test("by status, a row sits in the most urgent state of its whole tree", () => {
     ],
   );
   assert.equal(laneOf(rest[0]!.nodes[0]!), "needs");
+});
+
+test("search needs every word, in any field", () => {
+  const fields = ["Fix flaky checkout test", "mobile-app", null, "fix/checkout-e2e", "#412"];
+  assert.equal(matchesQuery(queryTokens("  Checkout MOBILE "), fields), true);
+  assert.equal(matchesQuery(queryTokens("#412"), fields), true);
+  assert.equal(matchesQuery(queryTokens("checkout web"), fields), false);
+});
+
+test("next goes through questions, failures, then unread, and wraps", () => {
+  const list = [
+    thread("unread", { isUnread: true }),
+    thread("asks", { hasPendingInteraction: true, status: "active" }),
+    thread("failed", { indicator: "unread-error", status: "error", isUnread: true }),
+    thread("failed-read", { status: "error" }),
+    thread("busy", { status: "active", isUnread: true }),
+  ];
+  const next = (from: string | null) => nextAttention(list, from)?.id ?? null;
+  assert.deepEqual([next(null), next("asks"), next("failed"), next("unread"), next("busy")], ["asks", "failed", "unread", "asks", "asks"]);
+  assert.equal(nextAttention([list[1]!], "asks"), null);
+  assert.equal(nextAttention([thread("a")], null), null);
 });
