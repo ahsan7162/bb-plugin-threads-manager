@@ -1160,7 +1160,10 @@ function RowTree({
             <RowTree key={child.thread.id} node={child} index={i} context={context} parentSubtitle={subtitle} />
           ))}
           {subagents.map((agent, i) => (
-            <SubagentRow key={agent.id} agent={agent} thread={node.thread} index={node.children.length + i} context={context} />
+            // The rail is drawn on this box: on the row itself, its border would push the line 1px off.
+            <div key={agent.id} className={AGENT_SIZE}>
+              <SubagentRow agent={agent} thread={node.thread} index={node.children.length + i} context={context} />
+            </div>
           ))}
           {node.workflows.map((group, i) => (
             <WorkflowGroupView
@@ -1747,7 +1750,6 @@ function SubagentRow({
       className={cn(
         "group/row relative flex cursor-pointer items-start gap-3 rounded-xl border border-transparent px-2 py-(--pad) transition-[scale] duration-200 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring",
         SPRING,
-        AGENT_SIZE,
         ROW_ENTER,
       )}
       style={{ ["--stagger" as string]: staggerOf(index) }}
