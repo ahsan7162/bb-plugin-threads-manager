@@ -1353,6 +1353,7 @@ function Row({
         onFocus={arm}
         className={cn(
           "group/row relative flex items-start gap-3 rounded-xl border px-2 py-(--pad) transition-[background-color,border-color,opacity,scale] duration-200 active:scale-[0.97] has-[button:active]:scale-100 motion-reduce:active:scale-100",
+          BUTTONS_SHOWN,
           SPRING,
           // The open thread: filled, outlined, and marked by an accent bar on its left edge.
           active
@@ -1473,7 +1474,7 @@ function Row({
               {context.tokens.length > 0 ? <Marked text={thread.displayTitle} tokens={context.tokens} /> : <ThreadTitle threadId={thread.id} />}
             </a>
             {/* Jump key while the modifier is held, else the state's time or the age. Under the pointer it makes room for the row's buttons, so they never cover the title. */}
-            <span className="flex shrink-0 items-center justify-end gap-1.5 text-xs leading-5 text-muted-foreground tabular-nums group-hover/row:min-w-[84px] group-hover/row:opacity-0 group-has-[[data-row-actions]_:focus-visible]/row:min-w-[84px] group-has-[[data-row-actions]_:focus-visible]/row:opacity-0 group-has-[[data-row-actions]_[data-state=open]]/row:min-w-[84px] group-has-[[data-row-actions]_[data-state=open]]/row:opacity-0 group-data-selecting/list:min-w-0! group-data-selecting/list:opacity-100!">
+            <span className="flex min-w-(--time-room,auto) shrink-0 items-center justify-end gap-1.5 text-xs leading-5 text-muted-foreground tabular-nums opacity-(--time-show,1) group-hover/row:min-w-[84px] group-hover/row:opacity-0 group-data-selecting/list:min-w-0! group-data-selecting/list:opacity-100!">
               {hasUnsubmittedDraft ? <Icon name="Edit" className="size-3.5" aria-label="Unsent draft" /> : null}
               {shortcut ? (
                 <kbd className="rounded border border-border bg-background px-1 font-mono leading-4 text-foreground animate-in fade-in zoom-in-90 duration-100">
@@ -1589,6 +1590,13 @@ function SearchField({
   );
 }
 
+/**
+ * On the row: its buttons show by keyboard or an open menu, so the time makes room for them, as it does under the
+ * pointer. The row tells the time by variables: with :has() on an ancestor of what it styles, the browser works out
+ * the style of all of bb again at every change to the page.
+ */
+const BUTTONS_SHOWN =
+  "has-[[data-row-actions]_:focus-visible]:[--time-room:84px] has-[[data-row-actions]_:focus-visible]:[--time-show:0] has-[[data-row-actions]_[data-state=open]]:[--time-room:84px] has-[[data-row-actions]_[data-state=open]]:[--time-show:0]";
 const ROW_BUTTON = "rounded-lg p-1.5 [&_svg]:size-4 hover:bg-foreground/10";
 
 /** A row's three buttons: the one its state calls for, peek, and bb's whole menu (snooze is in there). */
@@ -1617,7 +1625,8 @@ function RowActions({
     <div
       data-row-actions=""
       // In the title's line, where the time was. Each button springs in after the one before it.
-      className="pointer-events-none absolute top-(--pad) right-1.5 z-10 -mt-1 flex items-center opacity-0 *:transition-[color,background-color,transform] *:duration-300 not-has-[[data-state=open]]:not-group-hover/row:*:translate-x-2 not-has-[[data-state=open]]:not-group-hover/row:*:scale-75 *:nth-2:delay-30 *:nth-3:delay-60 motion-reduce:*:transition-none group-hover/row:pointer-events-auto group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 group-data-selecting/list:hidden group-data-dragging/list:hidden"
+      // Until then they are tucked in: moved and smaller, by variables (see BUTTONS_SHOWN). "data-row-actions:" makes that win over a button's own pressed size.
+      className="pointer-events-none absolute top-(--pad) right-1.5 z-10 -mt-1 flex items-center opacity-0 *:transition-[color,background-color,transform] *:duration-300 [--tuck-move:--spacing(2)] [--tuck-size:75%] has-[[data-state=open]]:[--tuck-move:none] has-[[data-state=open]]:[--tuck-size:none] not-group-hover/row:data-row-actions:*:[translate:var(--tuck-move)] not-group-hover/row:data-row-actions:*:[scale:var(--tuck-size)] *:nth-2:delay-30 *:nth-3:delay-60 motion-reduce:*:transition-none group-hover/row:pointer-events-auto group-hover/row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100 group-data-selecting/list:hidden group-data-dragging/list:hidden"
     >
       <HeaderButton icon={act.icon} label={act.label} className={cn(ROW_BUTTON, act.label === "Stop" && "hover:text-destructive-text [&_svg]:scale-75 [&_svg]:fill-current")} tabIndex={-1} onClick={act.run} />
       {context.peek ? (
