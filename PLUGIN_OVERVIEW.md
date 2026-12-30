@@ -15,9 +15,12 @@ Replaces bb's sidebar thread list. Each thread gets an avatar that moves with it
 - **Pull requests:** the PR on a worktree thread's branch, the PRs the thread opened with `gh pr create`, and the PRs you linked in your messages. The row says where the PR stands, such as "3 checks failing" or "Waiting for review". Hover for its way to a merge: checks, review, comments and conflicts, and the lines changed.
 - **Agents:** spawned threads, forks and workflow agents sit under the thread that started them, folded behind a row of beads coloured by state. Claude Code subagents are listed too, with steps and run time.
 - **Subagent pages:** click a subagent for its report and its prompt, opened into colourful parts you can jump between (what is done, the checks, what is left for you to decide), every file it changed with all the diffs together, and a timeline of what it did in plain words, with the images it saw, the output of its commands, what its tools answered and a chart of how long every step took. Show only the shell commands, code changes, images or failures, find a word in the steps, and watch it live while it runs.
+- **Daily report:** one page on what your agents did today, live, and yesterday: the three things to do first, every run on a strip of the day, total run time, runs and tokens by project and model, PRs opened and merged, and failed runs. In the morning a line in the list says yesterday's report is ready. It uses no AI model, and you can turn it off in the settings.
+- **30-day trends:** a bar per day for runs, run time, tokens or merged PRs, one project's part in them, a small report for each day as you drag across, and up to three things to improve. It keeps one small record per day on the computer that runs bb, without titles or messages, and deletes it after 30 days.
 
 ## Requirements
 
 - PR states and checks come from GitHub through your `gh` login. Without it, PRs still show but their state reads as unknown.
 - Subagents are read for Claude Code threads only.
+- The daily report counts Claude Code tokens from its transcripts on the machine that runs bb. For other agents it uses the totals bb keeps, or says "unknown".
 - To go back to bb's own list, use Settings → Appearance → Sidebar.

@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Thread organizer",
-    "description": "See what every thread is doing, peek at its reply and answer from the sidebar. Search, snooze and group by date, project or status.",
+    "description": "See what every thread is doing and answer it from the sidebar, with a daily report on what your agents did and 30 days of trends.",
     "branding": {
       "icon": "ListView"
     },
@@ -23,7 +23,7 @@
     ],
     "screenshots": [
       "./screenshots/1-cover.png",
-      "./screenshots/2-states.png",
+      "./screenshots/2-report.png",
       "./screenshots/3-peek.png",
       "./screenshots/4-prs.png",
       "./screenshots/5-agents.png",
@@ -61,7 +61,7 @@
     "tailwind-merge": "^3.7.0",
     "vaul": "^1.1.2"
   },
-  "description": "See what every thread is doing, peek at its reply and answer from the sidebar. Search, snooze and group by date, project or status.",
+  "description": "See what every thread is doing and answer it from the sidebar, with a daily report on what your agents did and 30 days of trends.",
   "scripts": {
     "test": "node --test organize.test.ts",
     "typecheck": "tsc"
@@ -75,8 +75,8 @@
     "pull-requests",
     "github",
     "subagents",
-    "organize",
-    "search",
+    "daily-report",
+    "token-usage",
     "snooze"
   ],
   "repository": {
