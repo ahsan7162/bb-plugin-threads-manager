@@ -61,6 +61,20 @@ const RINGS: Record<Ring, { dash: string; motion?: string; orb?: string; logo?: 
   dots: { dash: "0.5 7.8" },
 };
 const SPARKS = 9;
+/** They fly off once, in the colour around them and two more, from the middle of a `relative` box. */
+export const Sparks = () =>
+  Array.from({ length: SPARKS }, (_, i) => (
+    <span
+      key={i}
+      aria-hidden
+      style={{ ["--turn" as string]: `${(360 / SPARKS) * i}deg` }}
+      className={cn(
+        "absolute top-1/2 left-1/2 -mt-[3px] -ml-[3px] size-1.5 rounded-full bg-current opacity-0 animate-[tl-spark_900ms_cubic-bezier(0.22,1,0.36,1)_150ms] motion-reduce:hidden",
+        i % 3 === 0 && "text-warning-text",
+        i % 3 === 1 && "text-sky-500",
+      )}
+    />
+  ));
 
 /** `--orb` on a parent sets the size. `burst` plays the finish once: the run ended in front of you. */
 export function Orb({ look, mark, burst = false, children }: { look: StatusLook; mark?: ReactNode; burst?: boolean; children: ReactNode }) {
@@ -92,20 +106,7 @@ export function Orb({ look, mark, burst = false, children }: { look: StatusLook;
           />
         </svg>
       ) : null}
-      {burst
-        ? Array.from({ length: SPARKS }, (_, i) => (
-            <span
-              key={i}
-              aria-hidden
-              style={{ ["--turn" as string]: `${(360 / SPARKS) * i}deg` }}
-              className={cn(
-                "absolute size-1.5 rounded-full bg-current opacity-0 animate-[tl-spark_900ms_cubic-bezier(0.22,1,0.36,1)_150ms] motion-reduce:hidden",
-                i % 3 === 0 && "text-warning-text",
-                i % 3 === 1 && "text-sky-500",
-              )}
-            />
-          ))
-        : null}
+      {burst ? <Sparks /> : null}
       <span className={cn("relative flex size-1/2 text-foreground motion-reduce:animate-none", ring?.logo)} aria-hidden>
         {/* The nod on hover is on a box of its own: one element plays one animation. */}
         <span className="flex size-full group-hover/row:animate-[tl-hello_550ms_ease-out] motion-reduce:animate-none!">{children}</span>

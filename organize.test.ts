@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { DayRecord } from "./contract";
 import { test } from "node:test";
 import type { PullRequest } from "./contract.ts";
 import {
@@ -6,9 +7,17 @@ import {
   agentState,
   badgeSince,
   buildLayout,
+  coveredMs,
   createdPrUrls,
   currentStep,
   dateBucket,
+  dayOf,
+  hintsOf,
+  lanesOf,
+  lastDays,
+  recordOf,
+  silentIn,
+  weekOnWeek,
   dropWrites,
   foldPathTo,
   asPatch,
@@ -29,7 +38,13 @@ import {
   linkedPrUrls,
   matchesQuery,
   modelOfLine,
+  newTokens,
   nextAttention,
+  reportOf,
+  runsOf,
+  tokensByTotals,
+  usageOfLine,
+  waitsOnMe,
   ALL_STEPS,
   inputLine,
   readable,
@@ -58,6 +73,8 @@ import {
   workflowLabel,
   withTags,
   type AgentThread,
+  type DayEvent,
+  type DayThread,
   type ListThread,
   type RawPullRequest,
   type StepFilter,
@@ -826,4 +843,265 @@ test("currentStep names what a running thread is doing", () => {
     "Running npm test",
   );
   assert.equal(currentStep({ type: "mystery", id: "3" }), null);
+});
+
+// The daily report. DAY is a local calendar day, so these hold in any time zone.
+const DAY = dayOf(new Date(2026, 11, 29, 15).getTime());
+const NEXT = dayOf(new Date(2026, 11, 30, 15).getTime());
+const clock = (day: { from: number }, h: number, m = 0) => day.from + (h * 60 + m) * 60_000;
+const run = (id: string, from: number, to: number | null, status = "completed"): DayEvent[] => [
+  { type: "client/turn/requested", at: from - 1, turnId: null, model: "opus" },
+  { type: "turn/started", at: from, turnId: id },
+  ...(to === null ? [] : [{ type: "turn/completed", at: to, turnId: id, status }]),
+];
+const dayThread = (id: string, over: Partial<DayThread> = {}): DayThread => ({
+  id,
+  title: id,
+  project: "shop",
+  createdAt: clock(DAY, 8),
+  byAgent: false,
+  status: "idle",
+  statusChangedAt: clock(DAY, 23),
+  events: [],
+  usage: [],
+  ...over,
+});
+const used = (id: string, at: number, output: number, model = "opus") => ({ id, at, model, tokens: { input: 1, cacheWrite: 2, output, cacheRead: 1_000 } });
+const total = (at: number, totalTokens: number, cacheReadInputTokens = 0): DayEvent => ({
+  type: "thread/tokenUsage/updated",
+  at,
+  turnId: "t",
+  total: { totalTokens, cachedInputTokens: cacheReadInputTokens, cacheReadInputTokens, outputTokens: 0 },
+});
+
+test("a day runs from local midnight to local midnight", () => {
+  const today = dayOf(new Date(2026, 11, 30, 0, 0, 0).getTime());
+  assert.deepEqual(today, { date: "2026-12-30", from: new Date(2026, 11, 30).getTime(), to: new Date(2026, 11, 31).getTime() });
+  assert.deepEqual(dayOf(new Date(2026, 11, 30, 23, 59, 59, 999).getTime()), today);
+  assert.deepEqual(dayOf(new Date(2026, 11, 30, 9).getTime(), 1), { date: "2026-12-29", from: new Date(2026, 11, 29).getTime(), to: today.from });
+  assert.deepEqual(dayOf(new Date(2027, 0, 1, 9).getTime(), 1), { date: "2026-12-31", from: new Date(2026, 11, 31).getTime(), to: new Date(2027, 0, 1).getTime() });
+});
+
+test("covered time counts an overlap once and stops at the edges", () => {
+  assert.equal(coveredMs([{ from: 5, to: 20 }, { from: 0, to: 10 }, { from: 90, to: 200 }], { from: 2, to: 100 }), 28);
+  assert.equal(coveredMs([{ from: 0, to: 2 }], { from: 2, to: 100 }), 0);
+});
+
+test("midnight belongs to the day it opens", () => {
+  const events = [...run("last", DAY.to - 1, DAY.to - 1), ...run("first", DAY.to, DAY.to + 60_000)];
+  const thread = dayThread("a", { events, usage: [used("m1", DAY.to - 1, 10), used("m2", DAY.to, 20)] });
+  const [before, after] = [reportOf([thread], DAY, NEXT.to), reportOf([thread], NEXT, NEXT.to)];
+  assert.deepEqual([before.runs.completed, before.tokens.output, before.created.total], [1, 10, 1]);
+  assert.deepEqual([after.runs.completed, after.tokens.output, after.created.total], [1, 20, 0]);
+});
+
+test("a run that crosses midnight splits its time and tokens, and counts once", () => {
+  const thread = dayThread("a", {
+    events: run("t", clock(DAY, 23), clock(NEXT, 2), "failed"),
+    usage: [used("m1", clock(DAY, 23, 30), 10), used("m2", clock(NEXT, 1), 20)],
+  });
+  const before = reportOf([thread], DAY, clock(NEXT, 9));
+  assert.deepEqual(before.runs, { completed: 0, failed: 0, stopped: 0, running: 1, carried: 0 });
+  assert.deepEqual([before.ms, before.tokens.output, before.failed.length], [3_600_000, 10, 0]);
+  const after = reportOf([thread], NEXT, clock(NEXT, 9));
+  assert.deepEqual(after.runs, { completed: 0, failed: 0, stopped: 0, running: 0, carried: 1 });
+  assert.deepEqual([after.ms, after.tokens.output, after.failed.length, after.projects[0]!.threads[0]!.runs], [7_200_000, 20, 1, 0]);
+});
+
+test("the day's runs come by their start, cut at midnight, as they stood when it ended", () => {
+  const long = dayThread("a", { events: run("t", clock(DAY, 23), clock(NEXT, 2), "failed") });
+  const short = dayThread("b", { events: [...run("u", clock(DAY, 9), clock(DAY, 10)), ...run("v", clock(NEXT, 1), null)], status: "active" });
+  const ran = (day: typeof DAY) => reportOf([long, short], day, clock(NEXT, 9)).ran;
+  assert.deepEqual(ran(DAY), [
+    { threadId: "b", from: clock(DAY, 9), to: clock(DAY, 10), end: "completed" },
+    { threadId: "a", from: clock(DAY, 23), to: DAY.to, end: "running" },
+  ]);
+  assert.deepEqual(ran(NEXT), [
+    { threadId: "a", from: NEXT.from, to: clock(NEXT, 2), end: "failed" },
+    { threadId: "b", from: clock(NEXT, 1), to: clock(NEXT, 9), end: "running" },
+  ]);
+});
+
+test("runs side by side get a lane each, and a lane is used again once it is free", () => {
+  const spans = [[0, 10], [2, 4], [4, 6], [5, 6], [10, 11]].map(([from, to]) => ({ from: from!, to: to! }));
+  assert.deepEqual(lanesOf(spans, 0), [0, 1, 1, 2, 0]);
+  // Too short to see, so it is drawn wider and takes that room.
+  assert.deepEqual(lanesOf([{ from: 0, to: 1 }, { from: 2, to: 3 }], 5), [0, 1]);
+  assert.deepEqual(lanesOf([], 5), []);
+});
+
+test("the time a run waited for an answer is not work", () => {
+  const ask = (at: number, status: string): DayEvent => ({ type: "system/interaction/lifecycle", at, turnId: "t", ask: { id: "q", status, text: "Ship it?" } });
+  const events = [...run("t", clock(DAY, 10), null), ask(clock(DAY, 11), "pending")];
+  const waiting = reportOf([dayThread("a", { events, status: "active" })], DAY, clock(DAY, 15));
+  assert.deepEqual([waiting.ms, waiting.waitedMs, waiting.asking, waiting.runs.running], [3_600_000, 4 * 3_600_000, { a: "Ship it?" }, 1]);
+  const closed = reportOf([dayThread("a", { events: [...events, ask(clock(DAY, 14), "interrupted")], status: "active" })], DAY, clock(DAY, 15));
+  assert.deepEqual([closed.ms, closed.asking, closed.unanswered.map((line) => line.text)], [7_200_000, {}, ["Ship it?"]]);
+  const answered = reportOf([dayThread("a", { events: [...events, ask(clock(DAY, 14), "resolving"), ask(clock(DAY, 14), "resolved")], status: "active" })], DAY, clock(DAY, 15));
+  assert.deepEqual(answered.unanswered, []);
+});
+
+test("a question asked after the day still shows, and counts for nothing else", () => {
+  const ask: DayEvent = { type: "system/interaction/lifecycle", at: clock(NEXT, 2), turnId: "t", ask: { id: "q", status: "pending", text: "Ship it?" } };
+  const overnight = dayThread("a", { createdAt: clock(NEXT, 1), status: "active", events: [...run("t", clock(NEXT, 1), null), ask], usage: [used("m1", clock(NEXT, 1), 10)] });
+  const report = reportOf([overnight], DAY, clock(NEXT, 9));
+  assert.deepEqual([report.asking, report.projects, report.models, report.runs.running, report.created.total], [{ a: "Ship it?" }, [], [], 0, 0]);
+});
+
+test("the last days are whole, in order and end today, also over a month's end", () => {
+  const days = lastDays(new Date(2026, 2, 2, 9).getTime(), 4);
+  assert.deepEqual(days.map((day) => day.date), ["2026-02-27", "2026-02-28", "2026-03-01", "2026-03-02"]);
+  assert.ok(days.every((day, i) => i === 0 || day.from === days[i - 1]!.to));
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  const hours = (month: number, date: number) => ((day) => [day.date, (day.to - day.from) / 3_600_000])(dayOf(new Date(2026, month, date, 12).getTime()));
+  assert.deepEqual([hours(2, 8), hours(10, 1)], [["2026-03-08", 23], ["2026-11-01", 25]]);
+  if (zone === undefined) delete process.env.TZ;
+  else process.env.TZ = zone;
+});
+
+test("a day's record holds its numbers and no titles, and is the same from a pass over more days", () => {
+  const threads = [
+    dayThread("a", { title: "Secret plan", events: [...run("t1", clock(DAY, 10), clock(DAY, 11)), ...run("t2", clock(DAY, 12), clock(DAY, 13), "failed"), ...run("t3", clock(NEXT, 9), clock(NEXT, 10))], usage: [used("m1", clock(DAY, 10), 10), used("m2", clock(NEXT, 9), 20)] }),
+    dayThread("b", { createdAt: DAY.from - 1, events: run("u1", clock(DAY, 9), clock(DAY, 9, 30)), usage: null }),
+  ];
+  const record = recordOf(DAY.date, reportOf(threads, DAY, NEXT.to));
+  assert.deepEqual([record.date, record.created, record.runs, record.failed, record.ms, newTokens(record.tokens)], ["2026-12-29", 1, 3, 1, 2.5 * 3_600_000, 13]);
+  assert.deepEqual(record.projects, [{ name: "shop", runs: 3, failed: 1, ms: 2.5 * 3_600_000, tokens: 13 }]);
+  assert.deepEqual(record.threads.map(({ id, runs, failed, tokens }) => [id, runs, failed, tokens]), [["a", 2, 1, 13], ["b", 1, 0, null]]);
+  assert.ok(!JSON.stringify(record).includes("Secret"));
+  const onlyThatDay = threads.map((thread) => ({ ...thread, events: thread.events.filter((event) => event.at < DAY.to), usage: thread.usage?.filter((one) => one.at < DAY.to) ?? null }));
+  assert.deepEqual(recordOf(DAY.date, reportOf(onlyThatDay, DAY, DAY.to)), record);
+});
+
+test("a message after the cache is gone counts as a resumed thread only when it wrote the history again", () => {
+  const message = (id: string, sinceLast: number | undefined, cacheWrite: number, cacheRead: number) => ({ id, at: clock(DAY, 9), model: "opus", sinceLast, tokens: { input: 0, cacheWrite, output: 0, cacheRead } });
+  const usage = [message("first", undefined, 90_000, 0), message("resumed", 2 * 3_600_000, 80_000, 10_000), message("soon", 60_000, 80_000, 0), message("small", 2 * 3_600_000, 5_000, 0), message("cached", 2 * 3_600_000, 40_000, 90_000)];
+  assert.deepEqual(reportOf([dayThread("a", { usage })], DAY, NEXT.to).resumed, { times: 1, tokens: 80_000 });
+});
+
+test("a week is compared with the one before, without today, and only when both have enough", () => {
+  assert.equal(weekOnWeek([99, 2, 2, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 99]), 0.5);
+  assert.equal(weekOnWeek([4, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 99]), null);
+  assert.equal(weekOnWeek([1, 1, 5]), null);
+});
+
+test("hints name only what is large, and at most three", () => {
+  const quiet: DayRecord = { date: "2026-12-29", created: 1, runs: 20, failed: 0, ms: 36_000_000, waitedMs: 0, unanswered: 0, tokens: { input: 0, cacheWrite: 1_000, output: 0, cacheRead: 9 }, resumed: { times: 0, tokens: 0 }, projects: [{ name: "shop", runs: 20, failed: 0, ms: 1, tokens: 1_000 }], models: [], threads: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `t${n}`, runs: 1, failed: 0, ms: 1, tokens: 166 })) };
+  assert.deepEqual(hintsOf([], [], NEXT.to), []);
+  assert.deepEqual(hintsOf([quiet, quiet], [], NEXT.to), []);
+  const loud: DayRecord = { ...quiet, failed: 4, waitedMs: 7_200_000, resumed: { times: 5, tokens: 300 }, projects: [{ name: "shop", runs: 10, failed: 1, ms: 1, tokens: 900 }, { name: "docs", runs: 10, failed: 3, ms: 1, tokens: 100 }], threads: [...quiet.threads, { id: "big", runs: 1, failed: 0, ms: 1, tokens: 400 }] };
+  assert.deepEqual(hintsOf([loud], [], NEXT.to), [
+    { kind: "failed", failed: 4, runs: 20, project: "docs" },
+    { kind: "resumed", times: 5, tokens: 300, share: 0.3 },
+    { kind: "waited", ms: 7_200_000, share: 7_200_000 / (7_200_000 + loud.ms), unanswered: 0 },
+  ]);
+  assert.deepEqual(hintsOf([{ ...quiet, threads: loud.threads }, quiet], [], NEXT.to), [{ kind: "thread", id: "big", tokens: 400, share: 0.2, days: 1 }]);
+});
+
+test("over an hour without a message is not work, in one day's report and in a month's", () => {
+  assert.deepEqual(silentIn([5, 3_600_006, 9_000_000], { from: 0, to: 9_000_001 }), [{ from: 5, to: 3_600_006 }, { from: 3_600_006, to: 9_000_000 }]);
+  assert.deepEqual(silentIn([], { from: 0, to: 3_600_000 }), []);
+  // The laptop is closed at 22:00 and opened at 9:00.
+  const asleep = dayThread("a", { events: run("t", clock(DAY, 21, 30), clock(NEXT, 9, 30)), usage: [used("m1", clock(DAY, 21, 45), 1), used("m2", clock(DAY, 22), 1), used("m3", clock(NEXT, 9), 1)] });
+  assert.deepEqual([reportOf([asleep], DAY, NEXT.to).ms, reportOf([asleep], NEXT, NEXT.to).ms], [30 * 60_000, 30 * 60_000]);
+  // A day it slept through is a day without it.
+  const away = { date: "2026-12-31", from: NEXT.to, to: NEXT.to + 86_400_000 };
+  const through = { ...asleep, events: run("t", clock(DAY, 21, 30), away.to + 60_000) };
+  assert.deepEqual([reportOf([through], away, away.to).ms, reportOf([through], away, away.to).projects], [0, []]);
+  assert.equal(reportOf([{ ...asleep, usage: null }], DAY, NEXT.to).ms, 2.5 * 3_600_000);
+});
+
+test("a run bb never saw end is running only while its thread works", () => {
+  const events = [...run("lost", 100, null), ...run("last", 200, null)];
+  const ends = (status: string) => runsOf(events, { status, statusChangedAt: 300 }).map(({ to, end }) => [to, end]);
+  assert.deepEqual(ends("active"), [[200, "stopped"], [null, "running"]]);
+  assert.deepEqual(ends("idle"), [[200, "stopped"], [300, "stopped"]]);
+  const stopped = [...run("t", 100, null), { type: "system/thread/interrupted", at: 150, turnId: null }];
+  assert.deepEqual(runsOf(stopped, { status: "active", statusChangedAt: 100 }).map(({ to, end }) => [to, end]), [[150, "stopped"]]);
+});
+
+test("tokens by a running total: what it grew by, also when it starts again", () => {
+  const grown = tokensByTotals([total(DAY.from - 1, 1_000, 900), total(clock(DAY, 9), 1_500, 1_200)], DAY, false);
+  assert.deepEqual(grown, { input: 200, cacheWrite: 0, output: 0, cacheRead: 300 });
+  // A new provider session counts from zero: 300 before the reset, then 200 and 50 after it.
+  const reset = tokensByTotals([total(DAY.from - 1, 1_000), total(clock(DAY, 9), 1_300), total(clock(DAY, 10), 200), total(clock(DAY, 11), 250)], DAY, false);
+  assert.equal(newTokens(reset!), 550);
+  // The total grew while its cached part fell: still never below zero.
+  assert.deepEqual(tokensByTotals([total(DAY.from - 1, 1_000, 900), total(clock(DAY, 9), 1_100, 100)], DAY, false), { input: 900, cacheWrite: 0, output: 0, cacheRead: 0 });
+  assert.equal(newTokens(tokensByTotals([total(clock(DAY, 9), 700)], DAY, true)!), 700);
+  // bb deleted the total from before: not known, so not guessed.
+  assert.equal(tokensByTotals([total(clock(DAY, 9), 700)], DAY, false), null);
+  assert.equal(tokensByTotals([total(DAY.to, 700)], DAY, true), null);
+});
+
+test("a thread without a token event has unknown tokens, not zero", () => {
+  const events = run("t", clock(DAY, 10), null);
+  const report = reportOf([dayThread("codex", { events, usage: null, status: "active" })], DAY, clock(DAY, 11));
+  assert.deepEqual(report.projects[0]!.threads[0], { id: "codex", title: "codex", runs: 1, failed: 0, ms: 3_600_000, tokens: null, running: true });
+  assert.equal(newTokens(report.tokens), 0);
+});
+
+test("tokens and runs split by project and model, and a copied message counts once", () => {
+  const report = reportOf(
+    [
+      dayThread("fork", { createdAt: clock(DAY, 12), usage: [used("m1", clock(DAY, 9), 10), used("m3", clock(DAY, 13), 5, "haiku")], byAgent: true }),
+      dayThread("first", { events: run("t", clock(DAY, 9), clock(DAY, 10)), usage: [used("m1", clock(DAY, 9), 10)] }),
+      dayThread("other", { project: "docs", events: [...run("u", clock(DAY, 9), clock(DAY, 10)), total(clock(DAY, 10), 900)], usage: null }),
+    ],
+    DAY,
+    DAY.to,
+    new Map([["opus", "Opus"]]),
+  );
+  assert.deepEqual(report.created, { total: 3, byAgents: 1 });
+  assert.deepEqual(report.projects.map((p) => [p.name, p.runs, newTokens(p.tokens)]), [["docs", 1, 900], ["shop", 1, 21]]);
+  assert.deepEqual(report.models.map((m) => [m.id, m.name, m.runs, newTokens(m.tokens)]), [["opus", "Opus", 2, 913], ["haiku", null, 0, 8]]);
+  assert.equal(newTokens(report.tokens), 921);
+});
+
+test("an empty day is all zeros, whatever happened around it", () => {
+  const before = dayThread("old", { createdAt: DAY.from - 1, events: run("t", DAY.from - 7_200_000, DAY.from - 1), usage: [used("m", DAY.from - 1, 5)] });
+  for (const threads of [[], [before]]) {
+    const report = reportOf(threads, DAY, DAY.to);
+    assert.deepEqual([report.created.total, report.runs, report.ms, newTokens(report.tokens)], [0, { completed: 0, failed: 0, stopped: 0, running: 0, carried: 0 }, 0, 0]);
+    assert.deepEqual([report.projects, report.models, report.failed, report.unanswered], [[], [], [], []]);
+  }
+});
+
+test("usage is read from an assistant's transcript line only", () => {
+  const line = (over: object, message: object = {}) =>
+    JSON.stringify({ type: "assistant", timestamp: "2026-12-29T10:00:00.000Z", message: { id: "msg_1", model: "claude-opus-5-6", usage: { input_tokens: 2, cache_creation_input_tokens: 30, cache_read_input_tokens: 400, output_tokens: 5 }, ...message }, ...over });
+  assert.deepEqual(usageOfLine(line({})), { id: "msg_1", at: Date.UTC(2026, 11, 29, 10), model: "claude-opus-5-6", tokens: { input: 2, cacheWrite: 30, output: 5, cacheRead: 400 } });
+  assert.equal(usageOfLine(line({ type: "user" })), null);
+  assert.equal(usageOfLine(line({}, { model: "<synthetic>" })), null);
+  assert.equal(usageOfLine(line({ timestamp: undefined })), null);
+  assert.equal(usageOfLine(line({}).slice(40)), null);
+});
+
+test("what waits on me: questions, failures, then PRs to fix, answer and merge", () => {
+  const pr = (number: number, over: Partial<PullRequest> = {}) => ({
+    threadId: "t",
+    title: "t",
+    pr: { number, title: "", url: `https://github.com/a/b/pull/${number}`, state: "open", checks: { state: "passing" }, ...over } satisfies PullRequest,
+  });
+  const todo = waitsOnMe(
+    [
+      thread("unread", { isUnread: true }),
+      thread("failed", { indicator: "unread-error" }),
+      thread("asks-late", { hasPendingInteraction: true, latestAttentionAt: 20 }),
+      thread("asks-first", { hasPendingInteraction: true, latestAttentionAt: 10 }),
+    ],
+    [
+      pr(1, { review: { state: "approved" } }),
+      pr(2, { comments: { total: 3, unresolved: 1 } }),
+      pr(3, { checks: { state: "failing" } }),
+      pr(4, { checks: { state: "pending" }, comments: { total: 1, unresolved: 1 } }),
+      pr(5, { review: { state: "review_required" } }),
+      pr(6, { state: "draft", review: { state: "approved" } }),
+    ],
+  );
+  assert.deepEqual(
+    todo.map((one) => ("thread" in one ? [one.kind, one.thread.id] : [one.kind, one.pr.number])),
+    [["ask", "asks-first"], ["ask", "asks-late"], ["failed", "failed"], ["fix", 3], ["answer", 2], ["merge", 1]],
+  );
 });

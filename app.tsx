@@ -48,6 +48,7 @@ import {
   subagentsCanRun,
   summarizeAgents,
   threadIdOfRepoKey,
+  threadsIn,
   type AgentKind,
   type BadgeTone,
   type RowBadge,
@@ -74,7 +75,8 @@ import { AgentCard, StepText } from "./hover-card";
 import { Elapsed, StepPoller, useStep } from "./live-step";
 import { DONE, FAILED, Orb, RUNNING, STATUS_LOOKS, ThreadOrb, textColourOf } from "./orb";
 import { Peek } from "./peek";
-import { MY_PRS_PLUGIN, PrCard, PrSummary } from "./pull-requests";
+import { PrCard, PrSummary, useMyPrsAvailable } from "./pull-requests";
+import { ICON_HIDDEN, MorningLine, REPORT_PAGE, ReportPage, ReportSwitch } from "./report";
 import { SnoozeMenu, backLabel, snoozeAction, useSnoozeActions, useSnoozes } from "./snooze";
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
@@ -110,27 +112,6 @@ const isStringList = (value: unknown): value is string[] =>
 
 /** PR states refresh on this timer even when the thread itself is quiet. */
 const PR_REFRESH_MS = 120_000;
-
-/** Whether My PRs is installed, enabled and running; checked again whenever `tick` changes. */
-function useMyPrsAvailable(tick: number): boolean {
-  const sdk = useSdk();
-  const [available, setAvailable] = useState(false);
-  useEffect(() => {
-    let live = true;
-    sdk.plugins.list().then(
-      ({ plugins }) => {
-        if (live) setAvailable(plugins.some((p) => p.id === MY_PRS_PLUGIN && p.enabled && p.status === "running"));
-      },
-      () => {
-        if (live) setAvailable(false);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [sdk, tick]);
-  return available;
-}
 
 /** A row's measures by its depth. The orb, the padding and the tree's rail all follow them. */
 const ROOT_SIZE = "[--orb:32px] [--pad:9px] group-data-compact/list:[--orb:24px] group-data-compact/list:[--pad:4px]";
@@ -212,10 +193,6 @@ interface ListContext {
   dragging: string | null;
   dropTarget: DropTarget | null;
 }
-
-/** The threads in some rows, everything nested under them included. */
-const threadsIn = (nodes: readonly TreeNode<PluginSidebarThread>[]): PluginSidebarThread[] =>
-  nodes.flatMap((node) => [node.thread, ...threadsIn(agentNodes(node))]);
 
 function OrganizerList({
   activeThreadId,
@@ -761,6 +738,7 @@ function OrganizerList({
         </section>
       ) : (
         <>
+          <MorningLine onNavigate={onNavigate} />
           {/* While a row is dragged, Pinned is there to drop on even with no pins. */}
           {layout.pinned.length > 0 || drag ? group("pinned", "Pinned", layout.pinned, "pinned", { empty: "Drop here to pin." }) : null}
           {layout.sections.map((g) =>
@@ -1829,6 +1807,15 @@ export default definePluginApp((app) => {
     isAvailable: () => mountedList !== null,
     run: () => mountedList?.next(),
   });
+  app.slots.navPanel({
+    id: REPORT_PAGE,
+    path: REPORT_PAGE,
+    title: "Daily report",
+    icon: "News01",
+    component: ReportPage,
+    experimental_hideFromNavigation: ICON_HIDDEN,
+  });
+  app.slots.experimental_appOverlay({ id: "report-switch", component: ReportSwitch });
   app.slots.navPanel({
     id: SUBAGENT_PAGE,
     path: SUBAGENT_PAGE,

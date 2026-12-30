@@ -1,6 +1,6 @@
 // Pure grouping and repo-detection logic for the thread list. No I/O, so
 // organize.test.ts covers it directly; server.ts and app.tsx both import it.
-import type { PullRequest } from "./contract";
+import type { DayRecord, DayReport, PullRequest, ThreadPr, Tokens } from "./contract";
 
 export type GroupBy = "date" | "project" | "status";
 export type Bucket = "today" | "yesterday" | "week" | "older";
@@ -307,19 +307,21 @@ export function matchesQuery(tokens: readonly string[], fields: readonly (string
   return tokens.every((token) => text.includes(token));
 }
 
+/** 0 asks the user, 1 failed, 2 finished and not read, 3 wants nothing. */
+export function urgencyOf(thread: ListThread): 0 | 1 | 2 | 3 {
+  const state = agentState(thread);
+  if (state === "needs") return 0;
+  // A failure already read has been dealt with.
+  if (thread.indicator === "unread-error" || thread.indicator === "queued-failed") return 1;
+  return state !== "running" && thread.isUnread ? 2 : 3;
+}
+
 /**
  * The thread to open next: questions first, then failures, then unread results, in list order
  * inside each. From one of them it moves on to the one after it, and wraps around.
  */
 export function nextAttention<T extends ListThread>(threads: readonly T[], activeId: string | null): T | null {
-  const urgency = (thread: T) => {
-    const state = agentState(thread);
-    if (state === "needs") return 0;
-    // A failure already read has been dealt with.
-    if (thread.indicator === "unread-error" || thread.indicator === "queued-failed") return 1;
-    return state !== "running" && thread.isUnread ? 2 : 3;
-  };
-  const queue = [0, 1, 2].flatMap((level) => threads.filter((thread) => urgency(thread) === level));
+  const queue = [0, 1, 2].flatMap((level) => threads.filter((thread) => urgencyOf(thread) === level));
   const next = queue[(queue.findIndex((thread) => thread.id === activeId) + 1) % queue.length];
   return next === undefined || next.id === activeId ? null : next;
 }
@@ -369,6 +371,9 @@ export function workflowLabel(title: string): string {
 export function agentNodes<T>(node: TreeNode<T>): TreeNode<T>[] {
   return [...node.children, ...node.workflows.flatMap((group) => group.nodes)];
 }
+
+/** The threads in some rows, everything nested under them included. */
+export const threadsIn = <T>(nodes: readonly TreeNode<T>[]): T[] => nodes.flatMap((node) => [node.thread, ...threadsIn(agentNodes(node))]);
 
 /** The fields agent status reads; bb's PluginSidebarThread satisfies it. */
 export interface AgentThread {
@@ -1282,6 +1287,8 @@ export interface RawPullRequest {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   additions: number;
   deletions: number;
+  createdAt?: string;
+  mergedAt?: string | null;
   reviewDecision?: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   comments?: { totalCount: number };
   reviewThreads?: { totalCount: number; nodes: { isResolved: boolean }[] };
@@ -1346,6 +1353,8 @@ export function toPullRequest(url: string, raw: RawPullRequest | null): PullRequ
     mergeability: { state: raw.mergeable === "CONFLICTING" ? "conflicts" : "mergeable" },
     additions: raw.additions,
     deletions: raw.deletions,
+    ...(raw.createdAt ? { openedAt: Date.parse(raw.createdAt) } : {}),
+    ...(raw.mergedAt ? { mergedAt: Date.parse(raw.mergedAt) } : {}),
   };
 }
 
@@ -1421,4 +1430,430 @@ export function prsKey(thread: { id: string; latestAttentionAt: number; status: 
 }
 export function scanKeyOfPrsKey(key: string): string {
   return key.split("~")[0]!;
+}
+
+// The daily report. A day is worked out from scratch each time it is asked for; nothing is kept.
+
+export interface Span {
+  from: number;
+  to: number;
+}
+
+export interface Day extends Span {
+  /** Its local date, as in 2026-12-30. */
+  date: string;
+}
+
+/** A local calendar day, midnight to midnight, `back` days ago. Days step with setDate, so one of 23 or 25 hours is right too. */
+export function dayOf(now: number, back = 0): Day {
+  const midnight = (days: number) => {
+    const at = new Date(now);
+    at.setHours(0, 0, 0, 0);
+    at.setDate(at.getDate() + days);
+    return at.getTime();
+  };
+  const from = midnight(-back);
+  const at = new Date(from);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return { date: `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`, from, to: midnight(1 - back) };
+}
+/** The last `count` days, oldest first; today is the last. */
+export const lastDays = (now: number, count: number) => Array.from({ length: count }, (_, i) => dayOf(now, count - 1 - i));
+
+/** How much of `within` the spans cover; where they overlap counts once. */
+export function coveredMs(spans: readonly Span[], within: Span): number {
+  let total = 0;
+  let reached = within.from;
+  for (const { from, to } of [...spans].sort((a, b) => a.from - b.from)) {
+    const start = Math.max(from, reached);
+    const end = Math.min(to, within.to);
+    if (end <= start) continue;
+    total += end - start;
+    reached = end;
+  }
+  return total;
+}
+
+const SILENT_MS = 3_600_000;
+/** The stretches of `within` of over an hour with none of these moments in them. */
+export function silentIn(moments: readonly number[], within: Span): Span[] {
+  const points = [within.from, ...moments.filter((at) => at > within.from && at < within.to).sort((a, b) => a - b), within.to];
+  return points.slice(1).flatMap((to, i) => (to - points[i]! > SILENT_MS ? { from: points[i]!, to } : []));
+}
+
+/** One of a thread's events, down to what the report reads. */
+export interface DayEvent {
+  type: string;
+  at: number;
+  turnId: string | null;
+  /** turn/completed: completed, failed or interrupted. */
+  status?: string;
+  /** client/turn/requested: the model asked for. */
+  model?: string;
+  /** What went wrong; none for an error the provider retries by itself. */
+  error?: string;
+  /** thread/tokenUsage/updated: the provider's running total. */
+  total?: CountedTokens;
+  /** system/interaction/lifecycle: a question or approval, each time its status changes. */
+  ask?: { id: string; status: string; text: string };
+}
+
+export interface Run {
+  id: string;
+  from: number;
+  /** Null while it runs. */
+  to: number | null;
+  end: "completed" | "failed" | "stopped" | "running";
+  model: string | null;
+  error: string | null;
+}
+
+/** A thread's runs (bb's turns), oldest first, from its events, oldest first. */
+export function runsOf(events: readonly DayEvent[], thread: { status: string; statusChangedAt: number }): Run[] {
+  const runs: Run[] = [];
+  let model: string | null = null;
+  const close = (run: Run | undefined, at: number, end: Run["end"]) => {
+    if (run) Object.assign(run, { to: Math.max(run.from, at), end });
+  };
+  const open = () => runs.find((run) => run.to === null);
+  for (const event of events) {
+    if (event.type === "client/turn/requested") model = event.model ?? model;
+    else if (event.type === "turn/started" && event.turnId) {
+      // bb lost the end of the one before.
+      close(open(), event.at, "stopped");
+      runs.push({ id: event.turnId, from: event.at, to: null, end: "running", model, error: null });
+    } else if (event.type === "turn/completed") {
+      const run = runs.find((one) => one.id === event.turnId);
+      close(run, event.at, event.status === "completed" || event.status === "failed" ? event.status : "stopped");
+      if (run && event.error) run.error = event.error;
+    } else if (event.type === "system/thread/interrupted") close(open(), event.at, "stopped");
+    else if (event.type === "provider/error" && event.error) {
+      const run = open();
+      if (run) run.error = event.error;
+    }
+  }
+  if (!BUSY.has(thread.status)) close(open(), thread.statusChangedAt, "stopped");
+  return runs;
+}
+
+export interface Ask {
+  text: string;
+  from: number;
+  /** Null while it waits for an answer. */
+  to: number | null;
+  answered: boolean;
+}
+
+/** The questions and approvals a thread put to the user, oldest first. */
+export function asksOf(events: readonly DayEvent[]): Ask[] {
+  const asks = new Map<string, Ask>();
+  for (const { at, ask } of events) {
+    if (!ask) continue;
+    const known = asks.get(ask.id);
+    if (!known) asks.set(ask.id, { text: ask.text, from: at, to: null, answered: false });
+    // "resolving" is an answer on its way to the agent.
+    const seen = asks.get(ask.id)!;
+    if (ask.status === "resolved" || ask.status === "interrupted") Object.assign(seen, { to: at, answered: ask.status === "resolved" });
+  }
+  return [...asks.values()];
+}
+
+/** Tokens as bb's event has them. Codex counts cached ones as input too and Claude does not, so new input is what the total leaves. */
+export interface CountedTokens {
+  totalTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheReadInputTokens?: number;
+  cacheWriteInputTokens?: number;
+}
+
+export const NO_TOKENS: Tokens = { input: 0, cacheWrite: 0, output: 0, cacheRead: 0 };
+/** What was worked through for the first time. Reading a cache again costs a fraction, and is nearly all of a plain total. */
+export const newTokens = (t: Tokens) => t.input + t.cacheWrite + t.output;
+const mapTokens = (to: (key: keyof Tokens) => number): Tokens => ({
+  input: to("input"),
+  cacheWrite: to("cacheWrite"),
+  output: to("output"),
+  cacheRead: to("cacheRead"),
+});
+const addTokens = (a: Tokens, b: Tokens) => mapTokens((key) => a[key] + b[key]);
+
+/**
+ * A day's tokens by a provider's running total: what it grew by. A total that went down started
+ * again from zero, so all of it is new. Null when that can't be told: no event that day, or no
+ * total from before it for an older thread (bb deletes all but a thread's newest).
+ */
+export function tokensByTotals(events: readonly DayEvent[], day: Span, startedThatDay: boolean): Tokens | null {
+  let before: CountedTokens | null = null;
+  let tokens: Tokens | null = null;
+  const split = (t: CountedTokens): Tokens => {
+    const cacheRead = t.cacheReadInputTokens ?? t.cachedInputTokens;
+    const cacheWrite = t.cacheWriteInputTokens ?? 0;
+    return { input: Math.max(0, t.totalTokens - cacheRead - cacheWrite - t.outputTokens), cacheWrite, output: t.outputTokens, cacheRead };
+  };
+  for (const { at, total } of events) {
+    if (!total || at >= day.to) continue;
+    if (at >= day.from) {
+      if (!before && !startedThatDay) return null;
+      const [now, then] = [split(total), before && total.totalTokens >= before.totalTokens ? split(before) : NO_TOKENS];
+      tokens = addTokens(tokens ?? NO_TOKENS, mapTokens((key) => Math.max(0, now[key] - then[key])));
+    }
+    before = total;
+  }
+  return tokens;
+}
+
+/** What one message to a model used. */
+export interface Usage {
+  /** The provider's id for the message: a transcript repeats it on a line per part, and a fork copies it. */
+  id: string;
+  at: number;
+  model: string;
+  tokens: Tokens;
+  /** Time since the message before it in its transcript; left out when that is not known. */
+  sinceLast?: number;
+}
+/** Claude keeps a thread's history in its cache for an hour after the last message. */
+const CACHE_MS = 3_600_000;
+/** A smaller history costs little to write again. */
+const RESUMED_TOKENS = 30_000;
+const isResumed = ({ sinceLast = 0, tokens }: Usage) => sinceLast > CACHE_MS && tokens.cacheWrite >= RESUMED_TOKENS && tokens.cacheWrite > tokens.cacheRead;
+
+/** The usage in a line of a Claude Code transcript; null in any other line. */
+export function usageOfLine(line: string): Usage | null {
+  if (!line.includes('"usage"')) return null;
+  try {
+    const { type, timestamp, message } = JSON.parse(line) as { type?: unknown; timestamp?: unknown; message?: Record<string, unknown> };
+    const usage = message?.usage as Record<string, unknown> | undefined;
+    const at = Date.parse(String(timestamp));
+    // Claude Code writes some answers itself, as "<synthetic>".
+    if (type !== "assistant" || !usage || typeof message?.id !== "string" || typeof message.model !== "string" || message.model.startsWith("<") || Number.isNaN(at)) return null;
+    const count = (key: string) => (typeof usage[key] === "number" ? usage[key] : 0);
+    return {
+      id: message.id,
+      at,
+      model: message.model,
+      tokens: {
+        input: count("input_tokens"),
+        cacheWrite: count("cache_creation_input_tokens"),
+        output: count("output_tokens"),
+        cacheRead: count("cache_read_input_tokens"),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** One thread as the report takes it in. */
+export interface DayThread {
+  id: string;
+  title: string;
+  project: string;
+  createdAt: number;
+  byAgent: boolean;
+  status: string;
+  statusChangedAt: number;
+  events: readonly DayEvent[];
+  /** From its transcripts; null when it has none, and bb's own totals have to do. */
+  usage: readonly Usage[] | null;
+}
+
+/** The report of one day, without the PRs; `names` are the models' display names. */
+export function reportOf(threads: readonly DayThread[], day: Span, now: number, names: ReadonlyMap<string, string> = new Map()): DayReport {
+  const within = (at: number) => at >= day.from && at < day.to;
+  const report: DayReport = {
+    created: { total: 0, byAgents: 0 },
+    runs: { completed: 0, failed: 0, stopped: 0, running: 0, carried: 0 },
+    ms: 0,
+    waitedMs: 0,
+    tokens: NO_TOKENS,
+    resumed: { times: 0, tokens: 0 },
+    projects: [],
+    models: [],
+    failed: [],
+    ran: [],
+    unanswered: [],
+    asking: {},
+  };
+  const projects = new Map<string, DayReport["projects"][number]>();
+  const models = new Map<string | null, DayReport["models"][number]>();
+  const modelOf = (id: string | null) => {
+    const known = models.get(id) ?? { id, name: names.get(id ?? "") ?? null, runs: 0, tokens: NO_TOKENS };
+    models.set(id, known);
+    return known;
+  };
+  const counted = new Set<string>();
+  // Oldest first: a message a fork copied belongs to the thread that sent it.
+  for (const thread of [...threads].sort((a, b) => a.createdAt - b.createdAt)) {
+    const line = { threadId: thread.id, title: thread.title };
+    const created = within(thread.createdAt);
+    if (created) {
+      report.created.total += 1;
+      if (thread.byAgent) report.created.byAgents += 1;
+    }
+    const asks = asksOf(thread.events);
+    for (const { text, to, answered } of asks) {
+      if (to === null) report.asking[thread.id] = text;
+      else if (!answered && within(to)) report.unanswered.push({ ...line, at: to, text });
+    }
+    const waits = asks.map(({ from, to }) => ({ from, to: to ?? now }));
+    // Without a transcript there is no telling when it was silent.
+    const signs = thread.usage && [...thread.usage.map((usage) => usage.at), ...waits.flatMap(({ from, to }) => [from, to])];
+    const runs = runsOf(thread.events, thread).filter((run) => run.from < day.to && (run.to ?? now) >= day.from);
+    const began = runs.filter((run) => within(run.from)).length;
+    const failedBefore = report.failed.length;
+    let ms = 0;
+    for (const run of runs) {
+      const over = run.to !== null && run.to < day.to;
+      if (within(run.from)) {
+        report.runs[over ? run.end : "running"] += 1;
+        modelOf(run.model).runs += 1;
+      } else report.runs.carried += 1;
+      if (over && run.end === "failed") report.failed.push({ ...line, at: run.to!, text: run.error });
+      const span = { from: Math.max(run.from, day.from), to: Math.min(run.to ?? now, day.to) };
+      report.waitedMs += coveredMs(waits, span);
+      // Neither waiting for an answer all night is work, nor retrying in a closed laptop. By the day's part of a run, so one day's report and a month's agree.
+      ms += Math.max(0, span.to - span.from - coveredMs([...waits, ...(signs ? silentIn(signs, span) : [])], span));
+    }
+    let tokens: Tokens | null = null;
+    if (thread.usage) {
+      tokens = NO_TOKENS;
+      for (const usage of thread.usage) {
+        if (!within(usage.at) || counted.has(usage.id)) continue;
+        counted.add(usage.id);
+        tokens = addTokens(tokens, usage.tokens);
+        if (isResumed(usage)) report.resumed = { times: report.resumed.times + 1, tokens: report.resumed.tokens + usage.tokens.cacheWrite };
+        const model = modelOf(usage.model);
+        model.tokens = addTokens(model.tokens, usage.tokens);
+      }
+    } else if ((tokens = tokensByTotals(thread.events, day, created))) {
+      const used = new Set(runs.map((run) => run.model));
+      const model = modelOf(used.size === 1 ? [...used][0]! : null);
+      model.tokens = addTokens(model.tokens, tokens);
+    }
+    const failed = report.failed.length - failedBefore;
+    if (began === 0 && ms === 0 && failed === 0 && !created && (tokens === null || newTokens(tokens) === 0)) continue;
+    for (const { from, to, end } of runs) report.ran.push({ threadId: thread.id, from: Math.max(from, day.from), to: Math.min(to ?? now, day.to), end: to !== null && to < day.to ? end : "running" });
+    report.ms += ms;
+    report.tokens = addTokens(report.tokens, tokens ?? NO_TOKENS);
+    const project = projects.get(thread.project) ?? { name: thread.project, runs: 0, failed: 0, ms: 0, tokens: NO_TOKENS, threads: [] };
+    projects.set(thread.project, project);
+    project.runs += began;
+    project.failed += failed;
+    project.ms += ms;
+    project.tokens = addTokens(project.tokens, tokens ?? NO_TOKENS);
+    project.threads.push({ id: thread.id, title: thread.title, runs: began, failed, ms, tokens, running: runs.some((run) => run.to === null) });
+  }
+  const most = (a: { tokens: Tokens | null; runs: number }, b: { tokens: Tokens | null; runs: number }) =>
+    newTokens(b.tokens ?? NO_TOKENS) - newTokens(a.tokens ?? NO_TOKENS) || b.runs - a.runs;
+  const newest = (a: { at: number }, b: { at: number }) => b.at - a.at;
+  report.projects = [...projects.values()].sort(most);
+  for (const project of report.projects) project.threads.sort(most);
+  report.models = [...models.values()].sort(most);
+  report.failed.sort(newest);
+  report.ran.sort((a, b) => a.from - b.from);
+  report.unanswered.sort(newest);
+  return report;
+}
+
+/** The lane each run is drawn in, so that none covers another; `runs` go by their start, and each takes up at least `least`. */
+export function lanesOf(runs: readonly Span[], least: number): number[] {
+  const free: number[] = [];
+  return runs.map(({ from, to }) => {
+    const open = free.findIndex((at) => at <= from);
+    const lane = open === -1 ? free.length : open;
+    free[lane] = Math.max(to, from + least);
+    return lane;
+  });
+}
+
+/** What is kept of a day once it is over. */
+export function recordOf(date: string, report: DayReport): DayRecord {
+  const { runs } = report;
+  return {
+    date,
+    created: report.created.total,
+    runs: runs.completed + runs.failed + runs.stopped + runs.running,
+    failed: report.failed.length,
+    ms: report.ms,
+    waitedMs: report.waitedMs,
+    unanswered: report.unanswered.length,
+    tokens: report.tokens,
+    resumed: report.resumed,
+    projects: report.projects.map(({ name, runs, failed, ms, tokens }) => ({ name, runs, failed, ms, tokens: newTokens(tokens) })),
+    models: report.models.map(({ id, name, runs, tokens }) => ({ name: name ?? id, runs, tokens: newTokens(tokens) })),
+    threads: report.projects
+      .flatMap(({ threads }) => threads.map(({ id, runs, failed, ms, tokens }) => ({ id, runs, failed, ms, tokens: tokens && newTokens(tokens) })))
+      .sort((a, b) => (b.tokens ?? 0) - (a.tokens ?? 0)),
+  };
+}
+
+/** Rows of several days added up by `key`, most tokens first. */
+export function addUp<T extends { runs: number; tokens: number | null; ms?: number; failed?: number }>(rows: readonly T[], key: (row: T) => string | null) {
+  const sums = new Map<string | null, { key: string | null; days: number; runs: number; failed: number; ms: number; tokens: number }>();
+  for (const row of rows) {
+    const sum = sums.get(key(row)) ?? { key: key(row), days: 0, runs: 0, failed: 0, ms: 0, tokens: 0 };
+    sums.set(sum.key, { ...sum, days: sum.days + 1, runs: sum.runs + row.runs, failed: sum.failed + (row.failed ?? 0), ms: sum.ms + (row.ms ?? 0), tokens: sum.tokens + (row.tokens ?? 0) });
+  }
+  return [...sums.values()].sort((a, b) => b.tokens - a.tokens || b.runs - a.runs);
+}
+
+/** How the last 7 full days compare with the 7 before, as in 0.25 for a quarter more. `values` has one a day and ends with today, which is left out. Null when either week has fewer than two days with something in it. */
+export function weekOnWeek(values: readonly number[]): number | null {
+  const [before, last] = [values.slice(-15, -8), values.slice(-8, -1)];
+  if ([before, last].some((week) => week.filter((n) => n > 0).length < 2)) return null;
+  const sum = (week: number[]) => week.reduce((a, b) => a + b, 0);
+  return sum(last) / sum(before) - 1;
+}
+
+export type Hint =
+  | { kind: "failed"; failed: number; runs: number; project: string | null }
+  | { kind: "resumed"; times: number; tokens: number; share: number }
+  | { kind: "waited"; ms: number; share: number; unanswered: number }
+  | { kind: "thread"; id: string; tokens: number; share: number; days: number }
+  | { kind: "prs"; count: number; oldest: ThreadPr };
+
+const WEEK_MS = 7 * 24 * 3_600_000;
+/** What in a month is worth changing, by fixed rules and at most three; none when nothing is large enough to matter. */
+export function hintsOf(days: readonly DayRecord[], openPrs: readonly ThreadPr[], now: number): Hint[] {
+  const sum = (of: (day: DayRecord) => number) => days.reduce((total, day) => total + of(day), 0);
+  const [runs, failed, tokens, ms, waited] = [sum((d) => d.runs), sum((d) => d.failed), sum((d) => newTokens(d.tokens)), sum((d) => d.ms), sum((d) => d.waitedMs)];
+  const hints: Hint[] = [];
+  if (failed >= 3 && failed >= runs * 0.05) {
+    const worst = addUp(days.flatMap((d) => d.projects), (p) => p.name).sort((a, b) => b.failed - a.failed)[0];
+    hints.push({ kind: "failed", failed, runs, project: worst && worst.failed > failed / 2 ? worst.key : null });
+  }
+  const resumed = { times: sum((d) => d.resumed.times), tokens: sum((d) => d.resumed.tokens) };
+  if (resumed.times >= 3 && resumed.tokens >= tokens * 0.05) hints.push({ kind: "resumed", ...resumed, share: resumed.tokens / tokens });
+  if (waited >= 3_600_000 && waited >= (ms + waited) * 0.05) hints.push({ kind: "waited", ms: waited, share: waited / (ms + waited), unanswered: sum((d) => d.unanswered) });
+  const old = openPrs.filter(({ pr }) => pr.openedAt !== undefined && pr.openedAt < now - WEEK_MS).sort((a, b) => a.pr.openedAt! - b.pr.openedAt!);
+  if (old.length > 0) hints.push({ kind: "prs", count: old.length, oldest: old[0]! });
+  const threads = addUp(days.flatMap((d) => d.threads), (t) => t.id);
+  const top = threads[0];
+  if (top && threads.length >= 5 && top.tokens >= tokens * 0.2) hints.push({ kind: "thread", id: top.key!, tokens: top.tokens, share: top.tokens / tokens, days: top.days });
+  return hints.slice(0, 3);
+}
+
+/** Why an open PR needs the user, or null: checks still running, or a review someone else owes, do not. */
+function prNeeds(pr: PullRequest): "fix" | "answer" | "merge" | null {
+  if (prVerdict(pr).tone === "bad") return "fix";
+  if (pr.checks.state === "pending") return null;
+  if ((pr.comments?.unresolved ?? 0) > 0) return "answer";
+  return pr.state === "open" && pr.review?.state === "approved" ? "merge" : null;
+}
+
+export type ToDo<T> = { kind: "ask" | "failed"; thread: T } | ({ kind: "fix" | "answer" | "merge" } & ThreadPr);
+
+/**
+ * What waits on the user, first things first: threads that can't go on without an answer (the
+ * longest wait first), then failures, then PRs to fix, to answer and to merge.
+ */
+export function waitsOnMe<T extends ListThread>(threads: readonly T[], prs: readonly ThreadPr[]): ToDo<T>[] {
+  const at = (urgency: number) => threads.filter((thread) => urgencyOf(thread) === urgency).sort((a, b) => a.latestAttentionAt - b.latestAttentionAt);
+  return [
+    ...at(0).map((thread) => ({ kind: "ask" as const, thread })),
+    ...at(1).map((thread) => ({ kind: "failed" as const, thread })),
+    ...(["fix", "answer", "merge"] as const).flatMap((kind) => prs.filter(({ pr }) => prNeeds(pr) === kind).map((line) => ({ kind, ...line }))),
+  ];
 }

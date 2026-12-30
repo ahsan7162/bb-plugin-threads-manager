@@ -1,6 +1,7 @@
 # Thread organizer (bb-plugin-threads-manager)
 
-A replacement for bb's sidebar thread list.
+A replacement for bb's sidebar thread list, with a daily report on what your
+agents did.
 
 - **Layout:** Pinned, then your custom sections, then everything else grouped
   by **Date** (Today, Yesterday, This week, Older), by **Project** or by
@@ -168,11 +169,88 @@ A replacement for bb's sidebar thread list.
   rows inside it until you unfold it. It reads again every 10 seconds only
   while one runs. A foreground subagent shows once its turn ends, because bb
   counts only background ones as running.
+- **Daily report:** one page on what the agents did **Today** (live, worked out
+  again every 30 seconds while it shows), **Yesterday** or over the last **30
+  days**, at `/plugins/threads-manager/report`, `/report/yesterday` and
+  `/report/month`. For today and yesterday, on top are the first three things
+  that wait on you now (questions and approvals, then failed threads, then PRs
+  to fix, reply to or merge), then the rest of them; clear the last one while
+  the page is open and a few sparks fly. Under that, a tile each for runs, the
+  time agents ran, new tokens and threads created: the first three lead to the
+  projects, sorted by that number. The **strip** has a capsule per run from its
+  start to its end, coloured by how it ended, with runs side by side over each
+  other; it covers the waits and silent hours that the run's time leaves out. Point
+  at one and that thread's other runs light up with it, click it to
+  open the thread, point between them for how many agents ran at that time, and
+  press a chip to see only the failed ones, say. Then what the new tokens were;
+  PRs opened and merged, failed runs and finished threads you have not read, with
+  a chip per kind; questions that closed without your answer, if any; runs, time
+  and new tokens by project (each opens into its threads), and runs and new
+  tokens by model. Press a column's head to sort by it: the rows glide to their
+  new places. Every thread and PR line opens it, and its avatar shows its card. From midnight on, a
+  line in the thread list says yesterday's report is ready, until you open it; a
+  day without a run gets no line. Registering the page adds a Daily report icon
+  to the navigation rail.
+
+  **30 days** has a tile each for runs, time, new tokens and merged PRs, with how
+  the last 7 full days compare with the 7 before. Press one and the bars, one per
+  day, show it (failed runs in red), and the lists below go by it. A bubble says
+  what the bar under the pointer stands for. Click a bar, drag across them, or
+  walk with the arrow keys, for a day's small report: its numbers, threads and
+  PRs. A project's chip shows its part in every bar. **What to improve** names at
+  most three things, each leading to the day, thread or PR it is about, by fixed
+  rules in `hintsOf` (`organize.ts`): failed runs (5% or more), threads
+  picked up again after their cache was gone (5% of new tokens or more), time
+  spent waiting for you (an hour and 5% or more), one thread that took 20% of the
+  new tokens or more, and PRs open for over a week. Under that are the month's
+  projects and models.
+
+  The report calls no model. Today and yesterday are worked out from bb's thread
+  history when the page opens. Of each finished day `server.ts` keeps one record
+  (`day:<date>` in the plugin's storage, about 1 KB): numbers, project and model
+  names and thread ids, no titles, prompts or replies. The thread list has
+  yesterday kept every morning; days that are missing are filled in, in one pass
+  over the history, when you open the 30 days. A record is deleted after 30 days,
+  also when bb was closed that day: the next start or fill does it. So the month
+  still counts a thread you delete later, but not one deleted before its day was
+  kept. PRs are not in the records: their dates come from GitHub each time. The
+  only other thing stored is the start of the last day whose report you opened,
+  for the line in the list.
+- **Turning the report off:** the **Daily report** switch in this plugin's
+  settings (or `bb plugin config threads-manager set dailyReport false`). Off, the
+  morning line goes at once, the page says it is off, and no more days are saved;
+  saved ones are still deleted after 30 days. bb takes in a page's icon only when
+  it loads, so a message offers to reload for the icon to follow. On again, the
+  days in between are filled in from bb's history, as far as the threads and
+  Claude Code's transcripts are still there.
+- **How the report counts:** a day is midnight to midnight in your local time.
+  A run counts on the day it began, and its time and tokens are split at
+  midnight. Time adds up over agents that ran side by side, without the time a
+  run waited for your answer and without any stretch of over an hour in which the
+  model sent nothing: a run in a closed laptop only retries. (That leaves out a
+  single command that runs so long, too; it needs the transcript, so it holds for
+  Claude Code on this machine.) Archived, hidden and child threads count; a
+  deleted thread does not, because bb no longer has it. A PR counts when a
+  thread opened it or it is on a worktree thread's branch, not when you only
+  linked it.
+
+  **New tokens** are input, cache writes and output; cache reads are shown
+  apart, because they are nearly all of the total. bb keeps only a thread's
+  newest token count, and Claude Code's starts at zero again whenever its
+  process does and leaves subagents out. So for Claude Code the report adds up
+  the messages in its transcripts under `~/.claude/projects/`, read-only,
+  subagents included. Other agents, and threads on another machine, count by
+  what bb's total grew; where bb has nothing to compare it with, the page says
+  "unknown". A thread counts as picked up again when a message comes over an hour
+  after the one before (how long Claude keeps its cache) and most of its history,
+  at least 30,000 tokens, had to be written to the cache again. bb does not record permissions that were granted automatically, so
+  the report cannot list those.
 - **Motion:** avatars swell as the pointer comes near and nod when it is on
   their row; a highlight springs from row to row with a light under the pointer.
   Rows and headers glide to a new place (340ms) instead of jumping, new rows rise
   one after another, a new step slides in with one band of light, and cards grow
-  out of their row line by line. Only live states loop: running, planning, needs
+  out of their row line by line. The report's numbers roll to a new value, and
+  its pages and days come in from the side they lie on. Only live states loop: running, planning, needs
   you, checks still running. With the OS "reduce motion" setting on, nothing
   loops and only short fades remain. The keyframes are in `fx.css`, which bb adds
   to the stylesheet as it is (Tailwind doesn't read it).
@@ -187,7 +265,7 @@ A replacement for bb's sidebar thread list.
 
 ```sh
 npm install --include=dev
-npm test           # organize.ts: grouping, snooze, search, drag targets, agent tree, subagents, repo detection
+npm test           # organize.ts: grouping, snooze, search, drag targets, agent tree, subagents, repo detection, the daily report
 npm run typecheck
 bb plugin build && bb plugin reload threads-manager
 ```

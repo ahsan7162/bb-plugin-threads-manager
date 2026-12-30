@@ -59,6 +59,13 @@
 @keyframes tl-grow {
   from { transform: scaleY(0.15); }
 }
+/* A ring is drawn as far as it goes, and the sun comes up in it. */
+@keyframes tl-dial {
+  from { stroke-dashoffset: 100; }
+}
+@keyframes tl-sunrise {
+  from { transform: translateY(130%) rotate(-90deg); }
+}
 @keyframes tl-fill {
   from { transform: scaleX(0.02); }
 }

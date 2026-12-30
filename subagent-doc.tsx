@@ -14,7 +14,7 @@ import {
   type DocVerdict,
   type SubagentStep,
 } from "./organize";
-import { Aura, rise } from "./hover-card";
+import { Aura, rise, TileGround } from "./hover-card";
 import { SPRING } from "./motion";
 import { LineCounts, StepContent, useSeen } from "./step-content";
 import { REDUCED_MOTION_QUERY } from "@/components/ui/hooks/use-media-query";
@@ -207,14 +207,7 @@ function Pieces({ pieces }: { pieces: readonly Piece[] }) {
                     SPRING,
                   )}
                 >
-                  <span aria-hidden className={cn("absolute inset-0 bg-current opacity-10 transition-opacity duration-200 group-hover/tile:opacity-18", look.colour)} />
-                  {loud ? <span aria-hidden className={cn("absolute inset-0 rounded-2xl border-[1.5px] border-current opacity-60", look.colour)} /> : null}
-                  <Icon
-                    name={look.icon}
-                    fallback="FileText"
-                    aria-hidden
-                    className={cn("absolute -right-3 -bottom-4 size-18 -rotate-12 opacity-12 transition-[rotate,scale] duration-500 group-hover/tile:rotate-0 group-hover/tile:scale-115 motion-reduce:transition-none", SPRING, look.colour)}
-                  />
+                  <TileGround icon={look.icon} colour={look.colour} ring={loud} />
                   <Icon name={look.icon} fallback="FileText" aria-hidden className={cn("relative size-5 group-hover/tile:animate-[tl-hello_600ms_ease-in-out] motion-reduce:animate-none", look.colour)} />
                   <span className="relative mt-2.5 line-clamp-2 max-w-full text-[13px] leading-[1.35] font-medium wrap-anywhere">
                     {number ? `${number}. ` : null}

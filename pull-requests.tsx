@@ -1,6 +1,6 @@
 // A thread's pull requests: the chip on its row, and the card with the way to a merge.
-import { useState, type ComponentPropsWithRef } from "react";
-import { UrlLink } from "@get-bb/plugin-sdk/app";
+import { useEffect, useState, type ComponentPropsWithRef } from "react";
+import { UrlLink, useSdk } from "@get-bb/plugin-sdk/app";
 import type { PullRequest } from "./contract";
 import { Aura, BesideCard, rise } from "./hover-card";
 import { parsePrUrl, prSteps, prVerdict, type PrStep, type PrTone } from "./organize";
@@ -8,9 +8,29 @@ import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
 /** The PR Dashboard plugin ("My PRs"). While it runs, PRs open in its page instead of the browser. */
-export const MY_PRS_PLUGIN = "bb-github-pr-dashboard";
+const MY_PRS_PLUGIN = "bb-github-pr-dashboard";
+/** Whether My PRs is installed, enabled and running; checked again whenever `tick` changes. */
+export function useMyPrsAvailable(tick: number): boolean {
+  const sdk = useSdk();
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    let live = true;
+    sdk.plugins.list().then(
+      ({ plugins }) => {
+        if (live) setAvailable(plugins.some((p) => p.id === MY_PRS_PLUGIN && p.enabled && p.status === "running"));
+      },
+      () => {
+        if (live) setAvailable(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [sdk, tick]);
+  return available;
+}
 
-const PR_STATES: Record<PullRequest["state"], { icon: string; className: string; label: string }> = {
+export const PR_STATES: Record<PullRequest["state"], { icon: string; className: string; label: string }> = {
   open: { icon: "GitPullRequestArrow", className: "text-success-foreground", label: "Open" },
   draft: { icon: "GitPullRequestDraft", className: "text-muted-foreground", label: "Draft" },
   merged: { icon: "GitMerge", className: "text-pr-merged", label: "Merged" },
@@ -25,7 +45,7 @@ const TONES: Record<PrTone, { icon: string; className: string }> = {
 };
 
 /** "owner/repo #123" from the PR link. */
-function prPlace(pr: PullRequest): string {
+export function prPlace(pr: PullRequest): string {
   const parsed = parsePrUrl(pr.url);
   return parsed ? `${parsed.owner}/${parsed.repo} #${pr.number}` : `#${pr.number}`;
 }
@@ -34,7 +54,7 @@ function prPlace(pr: PullRequest): string {
  * Opens a PR in My PRs when that plugin runs (an in-app link bb routes in place), else on
  * GitHub in the browser.
  */
-function PrLink({
+export function PrLink({
   pr,
   myPrs,
   onNavigate,

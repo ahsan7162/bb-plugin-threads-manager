@@ -134,7 +134,7 @@ export function SubagentPage({ subPath }: { subPath: string }) {
 }
 
 /** Reads again on a timer while something runs in a view that shows, and once more when that stops: how it ended is not read yet. */
-function useRefresh(live: boolean, refetch: () => unknown) {
+export function useRefresh(live: boolean, refetch: () => unknown, every = VIEW_REFRESH_MS) {
   const latest = useRef(refetch);
   latest.current = refetch;
   const wasLive = useRef(live);
@@ -142,9 +142,9 @@ function useRefresh(live: boolean, refetch: () => unknown) {
     if (wasLive.current && !live) void latest.current();
     wasLive.current = live;
     if (!live) return;
-    const timer = setInterval(() => void latest.current(), VIEW_REFRESH_MS);
+    const timer = setInterval(() => void latest.current(), every);
     return () => clearInterval(timer);
-  }, [live]);
+  }, [live, every]);
 }
 
 /** It has no thread, so no logo of its own: a person says subagent. */
@@ -153,11 +153,11 @@ const stepCount = (n: number) => `${n} ${n === 1 ? "step" : "steps"}`;
 const ago = (time: number) => formatAge(Date.now() - time).replace(/^now$/, "just now").replace(/\d\w$/, "$& ago");
 
 /** Where there is nothing to show, says so with the same avatar, at rest. */
-function Nothing({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
+export function Nothing({ title, text, face = PERSON, children }: { title: string; text: string; face?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center gap-1 px-4 py-14 text-center [--orb:64px]">
+    <div className="group/row flex flex-col items-center gap-1 px-4 py-14 text-center [--orb:64px]">
       <span aria-hidden>
-        <Orb look={{ icon: "", className: "text-muted-foreground", label: title, ring: "dots" }}>{PERSON}</Orb>
+        <Orb look={{ icon: "", className: "text-muted-foreground", label: title, ring: "dots" }}>{face}</Orb>
       </span>
       <p {...rise(0)} className={cn("mt-4 text-sm font-medium", rise(0).className)}>
         {title}
@@ -170,21 +170,28 @@ function Nothing({ title, text, children }: { title: string; text: string; child
   );
 }
 
-function LoadFailed({ what, retry }: { what: string; retry: () => unknown }) {
+/** What can be done about it. */
+export function NothingButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="mt-3 cursor-pointer rounded-full bg-state-hover px-3.5 py-1.5 text-xs font-medium transition-[scale,background-color] duration-150 hover:bg-state-active active:scale-95"
+    >
+      {children}
+    </button>
+  );
+}
+
+export function LoadFailed({ what, retry }: { what: string; retry: () => unknown }) {
   return (
     <Nothing title={`Couldn't load ${what}`} text="bb or this plugin did not answer.">
-      <button
-        type="button"
-        onClick={() => void retry()}
-        className="mt-3 cursor-pointer rounded-full bg-state-hover px-3.5 py-1.5 text-xs font-medium transition-[scale,background-color] duration-150 hover:bg-state-active active:scale-95"
-      >
-        Retry
-      </button>
+      <NothingButton onClick={() => void retry()}>Retry</NothingButton>
     </Nothing>
   );
 }
 
-function Loading({ heights }: { heights: readonly number[] }) {
+export function Loading({ heights }: { heights: readonly number[] }) {
   return (
     <div role="status" aria-label="Loading" className="flex flex-col gap-3">
       {heights.map((height, i) => (

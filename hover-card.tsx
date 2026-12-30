@@ -5,6 +5,7 @@ import * as HoverCard from "@radix-ui/react-hover-card";
 import { experimental_useProviders as useProviders, experimental_useRpcQuery as useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./contract";
 import { useStep } from "./live-step";
+import { SPRING } from "./motion";
 import { Icon } from "@/components/ui/icon";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
@@ -15,6 +16,7 @@ const GAP_PX = 16;
 export function BesideCard({
   trigger,
   disabled = false,
+  under = false,
   closeDelay = 220,
   onOpen,
   className,
@@ -23,6 +25,8 @@ export function BesideCard({
   /** One element that takes a ref. */
   trigger: ReactNode;
   disabled?: boolean;
+  /** Opens below the trigger, for rows that fill a page and have no room beside them. */
+  under?: boolean;
   /** How long the pointer may take over the row to the card; more when the card has things to click. */
   closeDelay?: number;
   onOpen?: (open: boolean) => void;
@@ -43,7 +47,7 @@ export function BesideCard({
       onOpenChange={(next) => {
         if (next && disabled) return;
         const from = anchor.current;
-        const row = from?.closest("[data-row], [data-glow]");
+        const row = under ? null : from?.closest("[data-row], [data-glow]");
         if (next && from) setOffset(row ? row.getBoundingClientRect().right - from.getBoundingClientRect().right + GAP_PX : null);
         setOpen(next);
         onOpen?.(next);
@@ -89,6 +93,22 @@ export function Aura({ className }: { className: string }) {
   );
 }
 
+/** A tile's tint and its big faint icon, which straightens up under the pointer. The tile is a `group/tile relative overflow-hidden`; `ring` marks it. */
+export function TileGround({ icon, colour, ring = false, lit = false }: { icon: string; colour: string; ring?: boolean; lit?: boolean }) {
+  return (
+    <>
+      <span aria-hidden className={cn("absolute inset-0 bg-current transition-opacity duration-200", lit ? "opacity-20" : "opacity-10 group-hover/tile:opacity-18", colour)} />
+      {ring ? <span aria-hidden className={cn("absolute inset-0 rounded-2xl border-[1.5px] border-current opacity-60", colour)} /> : null}
+      <Icon
+        name={icon}
+        fallback="FileText"
+        aria-hidden
+        className={cn("absolute -right-3 -bottom-4 size-18 -rotate-12 opacity-12 transition-[rotate,scale] duration-500 group-hover/tile:rotate-0 group-hover/tile:scale-115 motion-reduce:transition-none", SPRING, colour)}
+      />
+    </>
+  );
+}
+
 /** What a thread or subagent runs on. The model and its effort are read only when the card opens. */
 export function AgentCard({
   providerId,
@@ -96,6 +116,7 @@ export function AgentCard({
   subagentId,
   trigger,
   disabled,
+  under,
   about,
 }: {
   providerId: string;
@@ -104,6 +125,7 @@ export function AgentCard({
   subagentId?: string;
   trigger: ReactNode;
   disabled?: boolean;
+  under?: boolean;
   about: { orb: ReactNode; title: string; colour: string; state: ReactNode; place: string | null; running: boolean };
 }) {
   const [open, setOpen] = useState(false);
@@ -118,6 +140,7 @@ export function AgentCard({
     <BesideCard
       trigger={trigger}
       disabled={disabled}
+      under={under}
       onOpen={(next) => {
         setOpen(next);
         // A thread can switch model between turns; read it again on each hover.

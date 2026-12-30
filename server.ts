@@ -3,14 +3,15 @@
 // branch), and which PRs it opened with `gh pr create` or the user linked in
 // a message, by reading the thread's history. PR states come from GitHub through the gh login.
 import { execFile } from "node:child_process";
-import { open, readdir, type FileHandle } from "node:fs/promises";
+import { open, readdir, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { rpcContract, type PullRequest } from "./contract";
+import { dayRecordSchema, githubPrStatus, MONTH_DAYS, rpcContract, type DayRecord, type PullRequest, type ThreadPr } from "./contract";
 import {
+  dayOf,
   asPatch,
   commandsOfLine,
   EMPTY_TRACE,
@@ -26,18 +27,28 @@ import {
   readable,
   outputTail,
   parsePrUrl,
+  prsKey,
+  repoKey,
+  recordOf,
+  reportOf,
   scanKeyOfPrsKey,
   threadIdOfRepoKey,
   toPullRequest,
+  usageOfLine,
   type ActivityItem,
   type CommandResult,
+  type DayEvent,
+  type DayThread,
   type RawPullRequest,
   type Snooze,
   type Subagent,
   type SubagentEvent,
   type SubagentStep,
+  type Span,
+  type Day,
   type SubagentTrace,
   type TraceEvent,
+  type Usage,
   wholeOf,
   withReport,
 } from "./organize";
@@ -121,6 +132,8 @@ interface TranscriptHead {
   model: string | null;
 }
 
+const TRANSCRIPTS = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
+
 /**
  * Claude Code's own record of a subagent, to read only:
  * <claude dir>/projects/<project>/<sessionId>/subagents/agent-<agentId>.jsonl.
@@ -129,9 +142,8 @@ interface TranscriptHead {
  */
 async function openTranscript(sessionId: string, agentId: string): Promise<FileHandle | null> {
   if (!SAFE_ID.test(sessionId) || !SAFE_ID.test(agentId)) return null;
-  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
-  for (const dir of await readdir(projects).catch(() => [])) {
-    const file = await open(join(projects, dir, sessionId, "subagents", `agent-${agentId}.jsonl`), "r").catch(() => null);
+  for (const dir of await readdir(TRANSCRIPTS).catch(() => [])) {
+    const file = await open(join(TRANSCRIPTS, dir, sessionId, "subagents", `agent-${agentId}.jsonl`), "r").catch(() => null);
     if (file) return file;
   }
   return null;
@@ -165,6 +177,63 @@ async function readTranscriptHead(sessionId: string, agentId: string): Promise<T
   } finally {
     await file.close();
   }
+}
+
+const TAIL_BLOCK_BYTES = 4_000_000;
+/** What the messages in a transcript used from `since` on. Its lines are in time order, so it is read from the end back only as far as that: a file can be hundreds of MB. */
+async function readUsage(path: string, since: number): Promise<Usage[]> {
+  const file = await open(path, "r");
+  try {
+    let start = (await file.stat()).size;
+    const block = Buffer.allocUnsafe(Math.min(start, TAIL_BLOCK_BYTES));
+    while (start > 0) {
+      const size = Math.min(start, block.length);
+      start -= size;
+      await file.read(block, 0, size, start);
+      const first = /"timestamp":"([^"]+)"/.exec(block.toString("latin1", 0, size))?.[1];
+      if (first !== undefined && Date.parse(first) < since) break;
+    }
+    // A message has a line per part; the last one has all it used.
+    const used = new Map<string, Usage>();
+    let last: Usage | undefined;
+    for await (const line of file.readLines({ start })) {
+      const usage = usageOfLine(line);
+      if (!usage) continue;
+      if (usage.id === last?.id) usage.sinceLast = last.sinceLast;
+      else if (last) usage.sinceLast = usage.at - last.at;
+      last = usage;
+      if (usage.at >= since) used.set(usage.id, usage);
+    }
+    return [...used.values()];
+  } finally {
+    await file.close();
+  }
+}
+
+/** What Claude Code sessions used from `since` on, their subagents included; null when a session has no transcript on this machine. */
+async function sessionUsage(sessionIds: Iterable<string>, since: number): Promise<Usage[] | null> {
+  const paths: string[] = [];
+  const dirs = await readdir(TRANSCRIPTS).catch(() => []);
+  for (const id of sessionIds) {
+    if (!SAFE_ID.test(id)) return null;
+    let found = false;
+    for (const dir of dirs) {
+      const main = join(TRANSCRIPTS, dir, `${id}.jsonl`);
+      const own = await stat(main).catch(() => null);
+      if (!own) continue;
+      found = true;
+      if (own.mtimeMs >= since) paths.push(main);
+      const agents = join(TRANSCRIPTS, dir, id, "subagents");
+      for (const name of await readdir(agents, { recursive: true }).catch(() => [])) {
+        const path = join(agents, name);
+        if (name.endsWith(".jsonl") && ((await stat(path).catch(() => null))?.mtimeMs ?? 0) >= since) paths.push(path);
+      }
+    }
+    if (!found) return null;
+  }
+  const usage: Usage[] = [];
+  for (const path of paths) usage.push(...(await readUsage(path, since)));
+  return usage;
 }
 
 /** What `seenImage` finds in a subagent's transcript, as a data URL. */
@@ -214,6 +283,51 @@ const turnRequestSchema = z.object({
     execution: z.object({ model: z.string().nullish(), reasoningLevel: z.string().nullish() }).optional(),
   }),
 });
+// The events a day's report is made of; everything else in them is dropped here.
+const DAY_EVENTS = [
+  "client/turn/requested",
+  "turn/started",
+  "turn/completed",
+  "system/thread/interrupted",
+  "system/interaction/lifecycle",
+  "provider/error",
+  "thread/tokenUsage/updated",
+] as const;
+const dayEventSchema = z.object({
+  type: z.string(),
+  createdAt: z.number(),
+  scope: z.object({ turnId: z.string().optional() }),
+  data: z.object({
+    providerThreadId: z.string().nullish(),
+    status: z.string().optional(),
+    execution: z.object({ model: z.string().nullish() }).optional(),
+    message: z.string().optional(),
+    detail: z.string().optional(),
+    willRetry: z.boolean().optional(),
+    error: z.object({ message: z.string() }).optional(),
+    tokenUsage: z
+      .object({
+        total: z.object({
+          totalTokens: z.number(),
+          outputTokens: z.number(),
+          cachedInputTokens: z.number(),
+          cacheReadInputTokens: z.number().optional(),
+          cacheWriteInputTokens: z.number().optional(),
+        }),
+      })
+      .optional(),
+    interaction: z
+      .object({
+        id: z.string(),
+        status: z.string(),
+        payload: z.object({ kind: z.string(), title: z.string().nullish(), questions: z.array(z.object({ prompt: z.string() })).optional() }),
+      })
+      .optional(),
+  }),
+});
+/** How much of a question or an error the report shows. */
+const LINE_CHARS = 300;
+
 /** How long a provider's model names are reused. */
 const MODEL_NAMES_TTL_MS = 10 * 60_000;
 
@@ -262,7 +376,7 @@ const SCAN_PAGES = 40;
 /** How long a PR's state is reused before GitHub is asked again. */
 const PR_STATE_TTL_MS = 60_000;
 const PR_FIELDS =
-  "number title url headRefName state isDraft mergeable additions deletions reviewDecision comments { totalCount } reviewThreads(first: 100) { totalCount nodes { isResolved } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+  "number title url headRefName state isDraft createdAt mergedAt mergeable additions deletions reviewDecision comments { totalCount } reviewThreads(first: 100) { totalCount nodes { isResolved } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
 interface CachedPrs {
   /** The scan key the history was last read to the end for; null while a long read is unfinished. */
@@ -313,6 +427,16 @@ async function fetchPullRequests(token: string, urls: readonly string[]): Promis
 }
 
 export default async function plugin(bb: BbPluginApi) {
+  const settings = bb.settings.define({
+    dailyReport: {
+      type: "boolean",
+      label: "Daily report",
+      description: "What your agents did today, yesterday and over the last 30 days, with a line in the thread list each morning. When off, the page and the line are gone and no more days are saved.",
+      default: true,
+    },
+  });
+  settings.onChange(() => bb.rpc.experimental_invalidate(["report"]));
+
   async function repoFor(key: string, root: string | null): Promise<string | null> {
     const threadId = threadIdOfRepoKey(key);
     const cached = await bb.storage.kv.get<CachedRepo>(`repo:${threadId}`);
@@ -346,23 +470,19 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  /**
-   * The PRs a thread created, then those the user linked in a message, oldest first in each;
-   * linked come first so the app, which lists newest first, puts PRs made here ahead.
-   */
-  async function threadPrUrls(key: string): Promise<string[]> {
+  /** The PRs a thread created (`urls`) and those the user linked in a message, oldest first in each. */
+  async function threadPrUrls(key: string, pages = SCAN_PAGES): Promise<Pick<CachedPrs, "urls" | "linked">> {
     const threadId = threadIdOfRepoKey(key);
     const scanKey = scanKeyOfPrsKey(key);
     // prs3: caches from before linked PRs were read start again from the first event.
     const cached = await bb.storage.kv.get<CachedPrs>(`prs3:${threadId}`);
-    const listed = (prs: CachedPrs) => [...prs.linked.filter((url) => !prs.urls.includes(url)), ...prs.urls];
-    if (cached?.key === scanKey) return listed(cached);
+    if (cached?.key === scanKey) return cached;
     let seq = cached?.seq ?? null;
     let reachedEnd = false;
     const results: CommandResult[] = [];
     const messages: string[] = [];
     try {
-      for (let page = 0; page < SCAN_PAGES && !reachedEnd; page++) {
+      for (let page = 0; page < pages && !reachedEnd; page++) {
         const events = await bb.sdk.threads.events.list({
           threadId,
           types: ["item/completed", "client/turn/requested"],
@@ -384,7 +504,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
     } catch (cause) {
       bb.log.warn(`PR scan failed for ${threadId}: ${String(cause)}`);
-      return cached ? listed(cached) : [];
+      return cached ?? { urls: [], linked: [] };
     }
     const urls = [...(cached?.urls ?? [])];
     for (const url of createdPrUrls(results)) if (!urls.includes(url)) urls.push(url);
@@ -392,7 +512,7 @@ export default async function plugin(bb: BbPluginApi) {
     for (const url of linkedPrUrls(messages)) if (!linked.includes(url)) linked.push(url);
     const next: CachedPrs = { key: reachedEnd ? scanKey : null, seq, urls, linked };
     await bb.storage.kv.set(`prs3:${threadId}`, next);
-    return listed(next);
+    return next;
   }
 
   /**
@@ -590,6 +710,220 @@ export default async function plugin(bb: BbPluginApi) {
     return new Map(urls.map((url) => [url, prStates.get(url)!.pr]));
   }
 
+  type ListedThread = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
+  /** Every thread bb still has: archived and hidden ones, and agents, spend tokens too. */
+  async function allThreads(): Promise<ListedThread[]> {
+    const threads: ListedThread[] = [];
+    for (;;) {
+      const page = await bb.sdk.threads.list({ includeHidden: true, limit: 200, offset: threads.length });
+      threads.push(...page);
+      if (page.length < 200) return threads;
+    }
+  }
+  /** A thread's `updatedAt` moves with every event, so an older one did nothing since. */
+  const activeSince = (thread: ListedThread, since: number) => thread.updatedAt >= since || thread.status !== "idle";
+  const nameOf = (thread: ListedThread) => thread.title ?? thread.titleFallback ?? "Untitled";
+
+  /** A thread's events for the report since `since`, oldest first, back to the start of the run that was going then; and its provider sessions. */
+  async function dayEvents(threadId: string, since: number): Promise<{ events: DayEvent[]; sessions: Set<string> }> {
+    const events: DayEvent[] = [];
+    const sessions = new Set<string>();
+    let beforeSeq: string | undefined;
+    // The request before a run names its model.
+    let earlierRun = false;
+    for (let enough = false; !enough; ) {
+      const page = await bb.sdk.threads.events.list({
+        threadId,
+        types: [...DAY_EVENTS],
+        order: "desc",
+        limit: String(PAGE_SIZE),
+        ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      });
+      for (const row of page) {
+        const parsed = dayEventSchema.safeParse(row);
+        if (!parsed.success) continue;
+        const { type, createdAt: at, scope, data } = parsed.data;
+        if (data.providerThreadId) sessions.add(data.providerThreadId);
+        const ask = data.interaction;
+        events.push({
+          type,
+          at,
+          turnId: scope.turnId ?? null,
+          status: data.status,
+          model: data.execution?.model ?? undefined,
+          error: type === "provider/error" && !data.willRetry ? (data.detail ?? data.message)?.slice(0, LINE_CHARS) : data.error?.message.slice(0, LINE_CHARS),
+          total: data.tokenUsage?.total,
+          ask: ask && {
+            id: ask.id,
+            status: ask.status,
+            text: (ask.payload.questions?.[0]?.prompt ?? ask.payload.title ?? (ask.payload.kind === "approval" ? "Asked for your approval" : "Asked you a question")).slice(0, LINE_CHARS),
+          },
+        });
+        if (earlierRun && type === "client/turn/requested") {
+          enough = true;
+          break;
+        }
+        earlierRun ||= type === "turn/started" && at < since;
+      }
+      if (page.length < PAGE_SIZE) break;
+      beforeSeq = String(page[page.length - 1]!.seq);
+    }
+    return { events: events.reverse(), sessions };
+  }
+
+  /** Project ids to names; a thread in a folder of many repos goes under its repo instead, as in the thread list. */
+  async function placesOf(threads: readonly ListedThread[]): Promise<Map<string, string>> {
+    const projects = new Map((await bb.sdk.projects.list({ includePersonal: true })).map((project) => [project.id, project.name]));
+    const places = await Promise.all(
+      threads.map(async (thread) => {
+        const manyRepos = thread.environmentPath != null && thread.environmentBranchName === null;
+        const repo = manyRepos ? await repoFor(repoKey(thread), thread.environmentPath) : null;
+        return [thread.id, repo ?? projects.get(thread.projectId) ?? "Other"] as const;
+      }),
+    );
+    return new Map(places);
+  }
+
+  /** The threads as the report takes them in, with what they did from `span` on, and the names of the models they used. */
+  async function readThreads(span: Span): Promise<{ read: DayThread[]; names: Map<string, string> }> {
+    // A thread that waits for an answer now is read even when it came after the day, for its question.
+    const threads = (await allThreads()).filter((thread) => activeSince(thread, span.from) && (thread.createdAt < span.to || thread.hasPendingInteraction));
+    const places = await placesOf(threads);
+    const read = await Promise.all(
+      threads.map(async (thread): Promise<DayThread> => {
+        const { events, sessions } = await dayEvents(thread.id, span.from);
+        return {
+          id: thread.id,
+          title: nameOf(thread),
+          project: places.get(thread.id)!,
+          createdAt: thread.createdAt,
+          byAgent: thread.parentThreadId !== null || thread.originPluginId !== null,
+          status: thread.status,
+          statusChangedAt: thread.statusChangedAt,
+          events,
+          usage: thread.providerId === "claude-code" && sessions.size > 0 ? await sessionUsage(sessions, span.from) : null,
+        };
+      }),
+    );
+    const names = new Map<string, string>();
+    const used = threads.flatMap((thread, i) => [...read[i]!.events.flatMap((e) => e.model ?? []), ...(read[i]!.usage ?? []).map((u) => u.model)].map((model) => [model, thread.providerId] as const));
+    for (const [model, providerId] of new Map(used)) {
+      const name = await modelNameOf(providerId, model);
+      if (name) names.set(model, name);
+    }
+    return { read, names };
+  }
+
+  async function dayReport(day: Span) {
+    const { read, names } = await readThreads(day);
+    return reportOf(read, day, Date.now(), names);
+  }
+
+  /** One row per finished day, by its date. Nothing else of a report is stored, but OPENED. */
+  const DAY = "day:";
+  async function dropOldDays() {
+    const oldest = dayOf(Date.now(), MONTH_DAYS).date;
+    for (const key of await bb.storage.kv.list(DAY)) if (key.slice(DAY.length) < oldest) await bb.storage.kv.delete(key);
+  }
+  // Also when bb was closed on the day a record was due to go.
+  void dropOldDays().catch((cause) => bb.log.warn(`old day records were not deleted: ${String(cause)}`));
+
+  /** The days' records: the kept ones, and the others from one pass over the history, which keeps those that are over. */
+  async function recordsOf(days: readonly Day[]): Promise<DayRecord[]> {
+    const now = Date.now();
+    const records = new Map<string, DayRecord>();
+    for (const { date, to } of days) {
+      const kept = to <= now ? dayRecordSchema.safeParse(await bb.storage.kv.get(DAY + date)) : null;
+      if (kept?.success) records.set(date, kept.data);
+    }
+    const missing = days.filter(({ date }) => !records.has(date));
+    if (missing.length > 0) {
+      const span = { from: Math.min(...missing.map((day) => day.from)), to: Math.max(...missing.map((day) => day.to)) };
+      const { read, names } = await readThreads(span);
+      for (const day of missing) {
+        const record = recordOf(day.date, reportOf(read, day, now, names));
+        records.set(day.date, record);
+        if (day.to <= now) await bb.storage.kv.set(DAY + day.date, record);
+      }
+      await dropOldDays();
+    }
+    return days.map(({ date }) => records.get(date)!);
+  }
+  // One at a time: a second window then finds what the first one kept.
+  let lastRecords: Promise<unknown> = Promise.resolve();
+  const recordsInTurn = (days: readonly Day[]) => {
+    const next = lastRecords.then(() => recordsOf(days));
+    lastRecords = next.catch(() => {});
+    return next;
+  };
+
+  async function month({ days }: { days: Day[] }) {
+    const records = await recordsInTurn(days);
+    const ids = new Set(records.flatMap((record) => record.threads.map((thread) => thread.id)));
+    return { days: records, titles: Object.fromEntries((await allThreads()).filter((thread) => ids.has(thread.id)).map((thread) => [thread.id, nameOf(thread)])) };
+  }
+
+  /** The PRs on the branches of worktree threads, by environment, as bb's own GitHub plugin has them; none while that is off. */
+  async function branchPrs(environmentIds: string[]): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    if (environmentIds.length === 0) return found;
+    try {
+      const rows = await bb.sdk.plugins.callRpc({
+        pluginId: "bb--github-pr-status",
+        method: "pullRequests",
+        input: { keys: environmentIds },
+        outputSchema: githubPrStatus.pullRequests.output,
+      });
+      for (const [id, row] of Object.entries(rows)) if (row.outcome === "available") found.set(id, row.pullRequest.url);
+    } catch (cause) {
+      bb.log.warn(`branch PR lookup failed: ${String(cause)}`);
+    }
+    return found;
+  }
+
+  async function dayPrs(day: Span) {
+    // A PR can be merged long after its thread went quiet, so every thread still in the list counts.
+    const threads = (await allThreads()).filter((thread) => thread.archivedAt === null || activeSince(thread, day.from));
+    const branchOf = (thread: ListedThread) => (thread.environmentIsWorktree && thread.environmentBranchName && thread.archivedAt === null ? thread.environmentId : null);
+    const onBranch = await branchPrs([...new Set(threads.flatMap((thread) => branchOf(thread) ?? []))]);
+    const madeBy = new Map<string, ListedThread>();
+    for (const thread of threads.sort((a, b) => a.createdAt - b.createdAt)) {
+      // To the end at once: a count of merged PRs cannot fill in bit by bit.
+      const { urls } = await threadPrUrls(prsKey(thread, 0), Infinity);
+      const branch = onBranch.get(branchOf(thread) ?? "");
+      for (const url of branch ? [...urls, branch] : urls) if (parsePrUrl(url) && !madeBy.has(url)) madeBy.set(url, thread);
+    }
+    const states = await pullRequestsFor([...madeBy.keys()]);
+    const lines = [...madeBy].map(([url, thread]) => ({ threadId: thread.id, title: nameOf(thread), pr: states.get(url)! }) satisfies ThreadPr);
+    const that = (at: number | undefined) => at !== undefined && at >= day.from && at < day.to;
+    const archived = new Set(threads.flatMap((thread) => (thread.archivedAt === null ? [] : thread.id)));
+    return {
+      opened: lines.filter(({ pr }) => that(pr.openedAt)),
+      merged: lines.filter(({ pr }) => that(pr.mergedAt)),
+      open: lines.filter(({ threadId, pr }) => (pr.state === "open" || pr.state === "draft") && !archived.has(threadId)),
+      unread: lines.filter(({ pr }) => pr.state === "unknown").length,
+    };
+  }
+
+  /** The start of the last day whose report was opened. */
+  const OPENED = "reportOpened";
+  async function reportWaiting(day: Day): Promise<boolean> {
+    if (!(await settings.get()).dailyReport) {
+      // The days kept before still go when they are due.
+      await dropOldDays();
+      return false;
+    }
+    // The list asks this every morning, so a day is kept before its threads or transcripts can be deleted.
+    if (day.to <= Date.now()) void recordsInTurn([day]).catch((cause) => bb.log.warn(`${day.date} was not kept: ${String(cause)}`));
+    if ((await bb.storage.kv.get<number>(OPENED)) === day.from) return false;
+    for (const thread of await allThreads()) {
+      if (!activeSince(thread, day.from) || thread.createdAt >= day.to) continue;
+      const { events } = await dayEvents(thread.id, day.from);
+      if (events.some((event) => event.type === "turn/started" && event.at >= day.from && event.at < day.to)) return true;
+    }
+    return false;
+  }
+
   // One row per thread, so two snoozes at once cannot overwrite each other.
   const SNOOZE = "snooze:";
   bb.events.on("thread.deleted", ({ thread }) => bb.storage.kv.delete(SNOOZE + thread.id));
@@ -704,7 +1038,11 @@ export default async function plugin(bb: BbPluginApi) {
     },
     threadPrs: async ({ keys }) => {
       const created = new Map<string, string[]>();
-      for (const key of keys) created.set(key, await threadPrUrls(key));
+      for (const key of keys) {
+        const { urls, linked } = await threadPrUrls(key);
+        // Linked come first so the app, which lists newest first, puts PRs made here ahead.
+        created.set(key, [...linked.filter((url) => !urls.includes(url)), ...urls]);
+      }
       const states = await pullRequestsFor([...new Set([...created.values()].flat())]);
       return Object.fromEntries(
         keys.map((key) => [key, { prs: created.get(key)!.map((url) => states.get(url)!) }]),
@@ -721,6 +1059,15 @@ export default async function plugin(bb: BbPluginApi) {
           return pr ? [[key, { pr }]] : [];
         }),
       );
+    },
+    dayReport,
+    month,
+    dayPrs,
+    reportWaiting: async (day) => ({ waiting: await reportWaiting(day) }),
+    reportOpened: async ({ from }) => {
+      await bb.storage.kv.set(OPENED, from);
+      bb.rpc.experimental_invalidate(["report"]);
+      return {};
     },
     repos: async ({ keys }) => {
       const threadIds = [...new Set(keys.map(threadIdOfRepoKey))];

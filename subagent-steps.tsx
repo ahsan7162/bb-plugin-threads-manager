@@ -114,35 +114,38 @@ export function Activity({
         {optionsOf(bars, filter)
           .filter(({ id }) => id !== "slow")
           .map(({ id, on, n, next }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={on}
-              onClick={() => onFilter(next)}
-              className={cn(
-                "group/chip relative flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs leading-4 font-medium whitespace-nowrap transition-[opacity,scale] duration-200 hover:scale-105 active:scale-92 motion-reduce:transition-none",
-                SPRING,
-                n === 0 && !on && "opacity-45",
-              )}
-            >
-              <span
-                aria-hidden
-                className={cn("absolute inset-0 rounded-full bg-current transition-opacity duration-150", LOOKS[id].colour, on ? "opacity-25" : "opacity-10 group-hover/chip:opacity-20")}
-              />
-              {on ? <span aria-hidden className={cn("absolute inset-0 rounded-full border-[1.5px] border-current", LOOKS[id].colour)} /> : null}
-              <Icon
-                key={String(on)}
-                name={on ? "Check" : LOOKS[id].icon}
-                fallback="Wrench"
-                className={cn("relative size-3.5", LOOKS[id].colour, on && "animate-[tl-pop_320ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none")}
-                aria-hidden
-              />
-              <span className="relative tabular-nums">{n}</span>
-              <span className="relative">{n === 1 ? LOOKS[id].one : LOOKS[id].many}</span>
-            </button>
+            <Chip key={id} look={LOOKS[id]} on={on} n={n} label={n === 1 ? LOOKS[id].one : LOOKS[id].many} onClick={() => onFilter(next)} />
           ))}
       </div>
     </div>
+  );
+}
+
+/** How many of a kind there are, and a press shows only those. */
+export function Chip({ look: { icon, colour }, on, n, label, onClick }: { look: { icon: string; colour: string }; on: boolean; n: number | string; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={cn(
+        "group/chip relative flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs leading-4 font-medium whitespace-nowrap transition-[opacity,scale] duration-200 hover:scale-105 active:scale-92 focus-visible:outline-2 focus-visible:outline-ring motion-reduce:transition-none",
+        SPRING,
+        n === 0 && !on && "opacity-45",
+      )}
+    >
+      <span aria-hidden className={cn("absolute inset-0 rounded-full bg-current transition-opacity duration-150", colour, on ? "opacity-25" : "opacity-10 group-hover/chip:opacity-20")} />
+      {on ? <span aria-hidden className={cn("absolute inset-0 rounded-full border-[1.5px] border-current", colour)} /> : null}
+      <Icon
+        key={String(on)}
+        name={on ? "Check" : icon}
+        fallback="Wrench"
+        className={cn("relative size-3.5 shrink-0", colour, on && "animate-[tl-pop_320ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none")}
+        aria-hidden
+      />
+      <span className="relative tabular-nums">{n}</span>
+      <span className="relative truncate">{label}</span>
+    </button>
   );
 }
 

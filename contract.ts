@@ -26,6 +26,9 @@ const pullRequestSchema = z.object({
   comments: z.object({ total: z.number(), unresolved: z.number() }).optional(),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  // Only from this plugin's own GitHub lookup.
+  openedAt: z.number().optional(),
+  mergedAt: z.number().optional(),
 });
 export type PullRequest = z.infer<typeof pullRequestSchema>;
 
@@ -41,6 +44,90 @@ const subagentSchema = z.object({
 
 const threadIdsSchema = z.array(z.string().regex(/^thr_[A-Za-z0-9]+$/)).min(1).max(200);
 const snoozeSchema = z.object({ at: z.number(), until: z.number().nullable() });
+
+const HOUR_MS = 3_600_000;
+/** How many days the report looks back on, today included. A day's record is deleted when it leaves them. */
+export const MONTH_DAYS = 30;
+const sinceMonth = (at: number) => at >= Date.now() - (MONTH_DAYS + 1) * 24 * HOUR_MS;
+/** One of the reader's own days, midnight to midnight (25 hours when clocks go back), and its date there. */
+const daySchema = z
+  .object({ date: z.string().regex(/^\d{4}-\d\d-\d\d$/), from: z.number(), to: z.number() })
+  .refine(({ from, to }) => from < to && to - from <= 25 * HOUR_MS && sinceMonth(from), "Not a day of the last month");
+/** The full report covers today and yesterday; an older day has only its record. */
+const recentDaySchema = daySchema.refine(({ to }) => to >= Date.now() - 25 * HOUR_MS, "Only today and yesterday have a full report");
+const tokensSchema = z.object({
+  /** Input that was in no cache. */
+  input: z.number(),
+  cacheWrite: z.number(),
+  output: z.number(),
+  cacheRead: z.number(),
+});
+export type Tokens = z.infer<typeof tokensSchema>;
+const threadLineSchema = z.object({ threadId: z.string(), title: z.string(), at: z.number(), text: z.string().nullable() });
+const dayReportSchema = z.object({
+  /** `byAgents`: those a thread or plugin started. */
+  created: z.object({ total: z.number(), byAgents: z.number() }),
+  /** Runs that began this day, by how they stood when it ended; `carried` began earlier and were still going. */
+  runs: z.object({ completed: z.number(), failed: z.number(), stopped: z.number(), running: z.number(), carried: z.number() }),
+  /** Time inside the day, added up over runs, without the waits for the user. */
+  ms: z.number(),
+  /** Those waits. */
+  waitedMs: z.number(),
+  tokens: tokensSchema,
+  /** Messages sent so long after the one before that the thread's cache was gone, and the tokens it took to write its history there again. */
+  resumed: z.object({ times: z.number(), tokens: z.number() }),
+  projects: z.array(
+    z.object({
+      name: z.string(),
+      runs: z.number(),
+      failed: z.number(),
+      ms: z.number(),
+      tokens: tokensSchema,
+      threads: z.array(
+        z.object({
+          id: z.string(),
+          title: z.string(),
+          /** 0 when its only run began the day before. */
+          runs: z.number(),
+          failed: z.number(),
+          ms: z.number(),
+          /** Null when nothing recorded them. */
+          tokens: tokensSchema.nullable(),
+          running: z.boolean(),
+        }),
+      ),
+    }),
+  ),
+  /** `id` null: runs or tokens no single model can be named for. */
+  models: z.array(z.object({ id: z.string().nullable(), name: z.string().nullable(), runs: z.number(), tokens: tokensSchema })),
+  failed: z.array(threadLineSchema),
+  /** Every run with time in this day, by its start, cut at both midnights; how it stood when the day ended. */
+  ran: z.array(z.object({ threadId: z.string(), from: z.number(), to: z.number(), end: z.enum(["completed", "failed", "stopped", "running"]) })),
+  /** Questions and approvals that closed this day without an answer. */
+  unanswered: z.array(threadLineSchema),
+  /** What each thread that waits for the user asks now, by thread id. */
+  asking: z.record(z.string(), z.string()),
+});
+export type DayReport = z.infer<typeof dayReportSchema>;
+/** What is kept of a day for a month: numbers and names, no title, prompt or reply. `tokens` alone are new tokens. */
+export const dayRecordSchema = z.object({
+  date: z.string(),
+  created: z.number(),
+  runs: z.number(),
+  failed: z.number(),
+  ms: z.number(),
+  waitedMs: z.number(),
+  unanswered: z.number(),
+  tokens: tokensSchema,
+  resumed: z.object({ times: z.number(), tokens: z.number() }),
+  projects: z.array(z.object({ name: z.string(), runs: z.number(), failed: z.number(), ms: z.number(), tokens: z.number() })),
+  models: z.array(z.object({ name: z.string().nullable(), runs: z.number(), tokens: z.number() })),
+  /** `tokens` null: nothing recorded them. */
+  threads: z.array(z.object({ id: z.string(), runs: z.number(), failed: z.number(), ms: z.number(), tokens: z.number().nullable() })),
+});
+export type DayRecord = z.infer<typeof dayRecordSchema>;
+const threadPrSchema = z.object({ threadId: z.string(), title: z.string(), pr: pullRequestSchema });
+export type ThreadPr = z.infer<typeof threadPrSchema>;
 
 export const rpcContract = defineRpcContract({
   /** Every snoozed thread by id. Kept on the server, so a snooze holds on every device. */
@@ -81,6 +168,25 @@ export const rpcContract = defineRpcContract({
     input: z.object({ keys: z.array(z.string().min(1).max(300)).max(500) }),
     output: z.record(z.string(), z.object({ pr: pullRequestSchema })),
   },
+  /** What the agents did in one day, worked out from bb's history and Claude Code's transcripts each time. */
+  dayReport: { input: recentDaySchema, output: dayReportSchema },
+  /**
+   * The record of each day, in the order asked. A finished day's is kept; one that is missing is
+   * worked out first, and today always. `titles` are those of the threads bb still has.
+   */
+  month: {
+    input: z.object({ days: z.array(daySchema).min(1).max(MONTH_DAYS) }),
+    output: z.object({ days: z.array(dayRecordSchema), titles: z.record(z.string(), z.string()) }),
+  },
+  /** PRs the threads made: opened or merged in that time, and `open` ones as they stand now. `unread`: how many GitHub gave no answer for. */
+  dayPrs: {
+    input: z.object({ from: z.number(), to: z.number() }).refine(({ from, to }) => from < to && sinceMonth(from), "Not in the last month"),
+    output: z.object({ opened: z.array(threadPrSchema), merged: z.array(threadPrSchema), open: z.array(threadPrSchema), unread: z.number() }),
+  },
+  /** Whether that day had runs and its report has not been opened yet. */
+  reportWaiting: { input: recentDaySchema, output: z.object({ waiting: z.boolean() }), tags: () => ["report"] },
+  /** Remembers that day as the last report opened: one number, which the next day's replaces. */
+  reportOpened: { input: recentDaySchema, output: z.object({}) },
   /** Keys start with organize.repoKey(); each answer lists the thread's Claude Code subagents, oldest first. */
   subagents: {
     input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }),
